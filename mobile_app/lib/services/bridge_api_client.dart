@@ -34,27 +34,50 @@ class BridgeApiClient {
         .map((ip) => normalizeBaseUrl(ip, defaultPort: port))
         .toSet()
         .toList();
+    final loopback = 'http://127.0.0.1:$port';
     if (candidates.isEmpty) {
-      return 'http://127.0.0.1:$port';
+      return loopback;
     }
-    final completer = Completer<String>();
-    var remaining = candidates.length;
-    for (final base in candidates) {
-      checkHealth(base).then((health) {
-        if (!completer.isCompleted && health['ok'] == true) {
-          completer.complete(base);
-        }
-      }).catchError((_) {}).whenComplete(() {
-        remaining -= 1;
-        if (remaining == 0 && !completer.isCompleted) {
-          completer.complete(candidates.first);
-        }
-      });
+
+    Future<String?> probeFirst(List<String> urls) async {
+      final completer = Completer<String?>();
+      var remaining = urls.length;
+      for (final base in urls) {
+        checkHealth(base).then((health) {
+          if (!completer.isCompleted &&
+              health['ok'] == true &&
+              (health['service'] == null ||
+                  health['service'] == 'antigravity-remote')) {
+            completer.complete(base);
+          }
+        }).catchError((_) {}).whenComplete(() {
+          remaining -= 1;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.complete(null);
+          }
+        });
+      }
+      return completer.future.timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => null,
+      );
     }
-    return completer.future.timeout(
-      const Duration(seconds: 4),
-      onTimeout: () => candidates.first,
-    );
+
+    final reachableLan = await probeFirst(candidates);
+    if (reachableLan != null) return reachableLan;
+
+    // Fallback to USB ADB reverse tunnel if LAN candidates are unreachable
+    if (!candidates.contains(loopback)) {
+      try {
+        final health = await checkHealth(loopback);
+        if (health['ok'] == true &&
+            (health['service'] == null ||
+                health['service'] == 'antigravity-remote')) {
+          return loopback;
+        }
+      } catch (_) {}
+    }
+    return candidates.first;
   }
 
   Future<Map<String, dynamic>> checkHealth(String baseUrl) async {
@@ -71,20 +94,32 @@ class BridgeApiClient {
     required String platform,
   }) async {
     final uri = Uri.parse('$baseUrl/api/pair');
-    final res = await _client
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            if (pin != null && pin.isNotEmpty) 'pin': pin,
-            if (pairingSecret != null && pairingSecret.isNotEmpty)
-              'pairingSecret': pairingSecret,
-            'deviceName': deviceName,
-            'platform': platform,
-          }),
-        )
-        .timeout(const Duration(seconds: 6));
-    return _decodeResponse(res);
+    try {
+      final res = await _client
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              if (pin != null && pin.isNotEmpty) 'pin': pin,
+              if (pairingSecret != null && pairingSecret.isNotEmpty)
+                'pairingSecret': pairingSecret,
+              'deviceName': deviceName,
+              'platform': platform,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+      return _decodeResponse(res);
+    } on BridgeApiException {
+      rethrow;
+    } on TimeoutException {
+      throw BridgeApiException(
+        'Timed out connecting to $baseUrl. Ensure PC & phone share Wi-Fi (or USB ADB) and firewall allows port ${uri.port}.',
+      );
+    } catch (e) {
+      throw BridgeApiException(
+        'Could not reach $baseUrl ($e). Check Wi-Fi, Windows Firewall, or USB ADB.',
+      );
+    }
   }
 
   Future<Map<String, dynamic>> getJson(

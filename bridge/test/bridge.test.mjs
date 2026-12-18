@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { AVAILABLE_MODELS, normalizeModelId } from '../antigravity_client.mjs';
 import { ConfigStore } from '../config.mjs';
 import { generateQrMatrix, generateQrSvg } from '../qr_svg.mjs';
 import { createBridgeRuntime } from '../server.mjs';
@@ -59,6 +60,315 @@ test('generateQrMatrix creates valid finder patterns and SVG', () => {
   const svg = generateQrSvg(payload);
   assert.ok(svg.startsWith('<svg '));
   assert.ok(svg.includes('<path '));
+});
+
+// Independent ISO/IEC 18004 QR matrix & SVG decoder for round-trip verification
+function decodeQrSvgStrict(svg) {
+  const vbMatch = svg.match(/viewBox="0 0 (\d+) (\d+)"/);
+  assert.ok(vbMatch, 'SVG missing viewBox');
+  const total = Number(vbMatch[1]);
+  assert.equal(total, Number(vbMatch[2]));
+  const pathMatch = svg.match(/<path d="([^"]*)"/);
+  assert.ok(pathMatch, 'SVG missing path');
+
+  const full = Array.from({ length: total }, () => new Uint8Array(total));
+  for (const m of pathMatch[1].matchAll(/M(\d+),(\d+)h(\d+)v1h-\d+z/g)) {
+    const x0 = Number(m[1]);
+    const y0 = Number(m[2]);
+    const w = Number(m[3]);
+    for (let dx = 0; dx < w; dx += 1) {
+      full[y0][x0 + dx] = 1;
+    }
+  }
+
+  // Detect quiet-zone margin from first dark module of top-left finder
+  let margin = -1;
+  for (let i = 0; i < total; i += 1) {
+    if (full[i][i] === 1) {
+      margin = i;
+      break;
+    }
+  }
+  assert.ok(margin >= 1, `Invalid quiet zone margin: ${margin}`);
+  for (let r = 0; r < total; r += 1) {
+    for (let c = 0; c < total; c += 1) {
+      if (r < margin || r >= total - margin || c < margin || c >= total - margin) {
+        assert.equal(full[r][c], 0, `Quiet zone polluted at (${r}, ${c})`);
+      }
+    }
+  }
+
+  const size = total - margin * 2;
+  assert.equal((size - 17) % 4, 0, `Invalid QR module size ${size}`);
+  const version = (size - 17) / 4;
+  const mat = Array.from({ length: size }, (_, r) =>
+    Array.from({ length: size }, (_, c) => full[r + margin][c + margin] === 1)
+  );
+
+  // Verify dark module
+  assert.equal(mat[size - 8][8], true, 'Missing dark module');
+
+  // Verify timing patterns
+  for (let i = 8; i < size - 8; i += 1) {
+    assert.equal(mat[6][i], i % 2 === 0, `Timing row 6 mismatch at ${i}`);
+    assert.equal(mat[i][6], i % 2 === 0, `Timing col 6 mismatch at ${i}`);
+  }
+
+  // Read Format Info Copy 1: (8,0..5),(8,7),(8,8),(7,8),(5..0,8) MSB->LSB
+  let fmt1 = 0;
+  for (let c = 0; c <= 5; c += 1) fmt1 = (fmt1 << 1) | (mat[8][c] ? 1 : 0);
+  fmt1 = (fmt1 << 1) | (mat[8][7] ? 1 : 0);
+  fmt1 = (fmt1 << 1) | (mat[8][8] ? 1 : 0);
+  fmt1 = (fmt1 << 1) | (mat[7][8] ? 1 : 0);
+  for (let r = 5; r >= 0; r -= 1) fmt1 = (fmt1 << 1) | (mat[r][8] ? 1 : 0);
+
+  // Read Format Info Copy 2: (size-1..size-7,8),(8,size-8..size-1) MSB->LSB
+  let fmt2 = 0;
+  for (let r = size - 1; r >= size - 7; r -= 1) fmt2 = (fmt2 << 1) | (mat[r][8] ? 1 : 0);
+  for (let c = size - 8; c < size; c += 1) fmt2 = (fmt2 << 1) | (mat[8][c] ? 1 : 0);
+
+  assert.equal(fmt1, fmt2, `Format info mismatch: 0x${fmt1.toString(16)} vs 0x${fmt2.toString(16)}`);
+
+  // Verify BCH(15,5) syndrome == 0 after unmasking with 0x5412
+  const unmaskedFmt = fmt1 ^ 0x5412;
+  let rem = unmaskedFmt;
+  for (let i = 14; i >= 10; i -= 1) {
+    if ((rem >> i) & 1) rem ^= 0x537 << (i - 10);
+  }
+  assert.equal(rem, 0, `Format BCH syndrome non-zero: ${rem}`);
+  const ecBits = (unmaskedFmt >> 13) & 0x3;
+  const maskIdx = (unmaskedFmt >> 10) & 0x7;
+  assert.equal(ecBits, 0b01, 'Expected EC Level L (01)');
+
+  // For v >= 7, verify both Version Info copies and Golay(18,6) syndrome == 0
+  if (version >= 7) {
+    let ver1 = 0;
+    for (let r = 5; r >= 0; r -= 1) {
+      for (let c = size - 9; c >= size - 11; c -= 1) {
+        ver1 = (ver1 << 1) | (mat[r][c] ? 1 : 0);
+      }
+    }
+    let ver2 = 0;
+    for (let c = 5; c >= 0; c -= 1) {
+      for (let r = size - 9; r >= size - 11; r -= 1) {
+        ver2 = (ver2 << 1) | (mat[r][c] ? 1 : 0);
+      }
+    }
+    assert.equal(ver1, ver2, 'Version info copies differ');
+    let vrem = ver1;
+    for (let i = 17; i >= 12; i -= 1) {
+      if ((vrem >> i) & 1) vrem ^= 0x1f25 << (i - 12);
+    }
+    assert.equal(vrem, 0, 'Version Golay syndrome non-zero');
+    assert.equal(ver1 >> 12, version, 'Decoded QR version mismatch');
+  }
+
+  // Mark function modules independently from ISO 18004 coordinates
+  const alignTable = {
+    1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34],
+    7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50],
+    11: [6, 30, 54], 12: [6, 32, 58], 13: [6, 34, 62], 14: [6, 26, 46, 66],
+    15: [6, 26, 48, 70], 16: [6, 26, 50, 74], 17: [6, 30, 54, 78],
+    18: [6, 30, 56, 82], 19: [6, 30, 58, 86], 20: [6, 34, 62, 90],
+  };
+  const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+  const markRect = (r0, c0, h, w) => {
+    for (let r = Math.max(0, r0); r < Math.min(size, r0 + h); r += 1) {
+      for (let c = Math.max(0, c0); c < Math.min(size, c0 + w); c += 1) {
+        isFunc[r][c] = 1;
+      }
+    }
+  };
+  markRect(0, 0, 9, 9);
+  markRect(0, size - 8, 9, 8);
+  markRect(size - 8, 0, 8, 9);
+  for (let i = 8; i < size - 8; i += 1) {
+    isFunc[6][i] = 1;
+    isFunc[i][6] = 1;
+  }
+  for (const r0 of alignTable[version]) {
+    for (const c0 of alignTable[version]) {
+      if ((r0 === 6 && c0 === 6) || (r0 === 6 && c0 === size - 7) || (r0 === size - 7 && c0 === 6)) continue;
+      markRect(r0 - 2, c0 - 2, 5, 5);
+    }
+  }
+  if (version >= 7) {
+    markRect(0, size - 11, 6, 3);
+    markRect(size - 11, 0, 3, 6);
+  }
+
+  const maskFns = [
+    (r, c) => (r + c) % 2 === 0,
+    (r) => r % 2 === 0,
+    (_, c) => c % 3 === 0,
+    (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+    (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+    (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+  ];
+
+  const bits = [];
+  let upward = true;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right -= 1;
+    for (let vert = 0; vert < size; vert += 1) {
+      const r = upward ? size - 1 - vert : vert;
+      for (let lr = 0; lr < 2; lr += 1) {
+        const c = right - lr;
+        if (!isFunc[r][c]) {
+          const bit = mat[r][c] !== maskFns[maskIdx](r, c);
+          bits.push(bit ? 1 : 0);
+        }
+      }
+    }
+    upward = !upward;
+  }
+
+  const codewords = [];
+  for (let i = 0; i + 7 < bits.length; i += 8) {
+    let b = 0;
+    for (let j = 0; j < 8; j += 1) b = (b << 1) | bits[i + j];
+    codewords.push(b);
+  }
+
+  const specs = {
+    1: [19, 7, 1, 19, 0, 0], 2: [34, 10, 1, 34, 0, 0], 3: [55, 15, 1, 55, 0, 0],
+    4: [80, 20, 1, 80, 0, 0], 5: [108, 26, 1, 108, 0, 0], 6: [136, 18, 2, 68, 0, 0],
+    7: [156, 20, 2, 78, 0, 0], 8: [194, 24, 2, 97, 0, 0], 9: [232, 30, 2, 116, 0, 0],
+    10: [274, 18, 2, 68, 2, 69], 11: [324, 20, 4, 81, 0, 0], 12: [370, 24, 2, 92, 2, 93],
+    13: [428, 26, 4, 107, 0, 0], 14: [461, 30, 3, 115, 1, 116], 15: [523, 22, 5, 87, 1, 88],
+    16: [589, 24, 5, 98, 1, 99], 17: [647, 28, 1, 107, 5, 108], 18: [721, 30, 5, 120, 1, 121],
+    19: [795, 28, 3, 113, 4, 114], 20: [861, 28, 3, 107, 5, 108],
+  };
+  const [totalData, ecLen, b1, d1, b2, d2] = specs[version];
+  const blockCount = b1 + b2;
+  assert.equal(codewords.length, totalData + blockCount * ecLen);
+
+  // De-interleave data and EC blocks
+  const blocks = [
+    ...Array.from({ length: b1 }, () => new Array(d1 + ecLen)),
+    ...Array.from({ length: b2 }, () => new Array(d2 + ecLen)),
+  ];
+  let idx = 0;
+  const maxD = Math.max(d1, d2);
+  for (let i = 0; i < maxD; i += 1) {
+    for (let b = 0; b < blockCount; b += 1) {
+      const dLen = b < b1 ? d1 : d2;
+      if (i < dLen) blocks[b][i] = codewords[idx++];
+    }
+  }
+  for (let i = 0; i < ecLen; i += 1) {
+    for (let b = 0; b < blockCount; b += 1) {
+      const dLen = b < b1 ? d1 : d2;
+      blocks[b][dLen + i] = codewords[idx++];
+    }
+  }
+
+  // Verify Reed-Solomon syndromes in GF(2^8) for every block
+  const exp = new Uint8Array(512);
+  const log = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i += 1) {
+    exp[i] = x;
+    log[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i += 1) exp[i] = exp[i - 255];
+  const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : exp[log[a] + log[b]]);
+
+  for (let b = 0; b < blockCount; b += 1) {
+    const blk = blocks[b];
+    for (let s = 0; s < ecLen; s += 1) {
+      let acc = 0;
+      const root = exp[s];
+      for (const cw of blk) acc = gfMul(acc, root) ^ cw;
+      assert.equal(acc, 0, `RS syndrome S_${s} non-zero in block ${b}`);
+    }
+  }
+
+  // Decode Byte-mode payload
+  const dataBits = [];
+  for (let b = 0; b < blockCount; b += 1) {
+    const dLen = b < b1 ? d1 : d2;
+    for (let i = 0; i < dLen; i += 1) {
+      for (let k = 7; k >= 0; k -= 1) dataBits.push((blocks[b][i] >> k) & 1);
+    }
+  }
+  const readBits = (pos, len) => {
+    let v = 0;
+    for (let i = 0; i < len; i += 1) v = (v << 1) | dataBits[pos + i];
+    return v;
+  };
+  assert.equal(readBits(0, 4), 0b0100, 'Expected byte mode');
+  const countBits = version <= 9 ? 8 : 16;
+  const byteLen = readBits(4, countBits);
+  const out = [];
+  let p = 4 + countBits;
+  for (let i = 0; i < byteLen; i += 1) {
+    out.push(readBits(p, 8));
+    p += 8;
+  }
+  return Buffer.from(out).toString('utf-8');
+}
+
+test('QR SVG round-trip decodes cleanly across versions 1..20 with valid BCH, Golay, and RS syndromes', () => {
+  const samples = [
+    'hi',
+    'http://192.168.1.50:8787',
+    JSON.stringify({
+      service: 'antigravity-remote',
+      version: 1,
+      name: 'DESKTOP-TEST',
+      hosts: ['192.168.31.225'],
+      port: 8787,
+      pin: '674713',
+      pairingSecret: 'e5676666eb34d7c048f28cdac490e84a',
+    }),
+    JSON.stringify({
+      service: 'antigravity-remote',
+      version: 1,
+      name: 'LONG-WORKSTATION-NAME',
+      hosts: ['192.168.31.225', '10.0.0.42', '172.16.0.10', '192.168.56.1'],
+      port: 8787,
+      pin: '998877',
+      pairingSecret: '0123456789abcdef0123456789abcdef',
+    }),
+    'A'.repeat(420),
+    'B'.repeat(750),
+  ];
+
+  for (const text of samples) {
+    const svg = generateQrSvg(text, { sizePx: 240, margin: 4 });
+    const decoded = decodeQrSvgStrict(svg);
+    assert.equal(decoded, text);
+  }
+});
+
+test('AVAILABLE_MODELS excludes legacy aliases and ConfigStore migrates legacy defaultModel', () => {
+  const ids = AVAILABLE_MODELS.map((m) => m.id);
+  assert.ok(!ids.includes('flash'));
+  assert.ok(!ids.includes('pro'));
+  assert.ok(!ids.includes('flash_lite'));
+  assert.ok(ids.includes('gemini-4-hydrogen-xhigh'));
+  assert.equal(normalizeModelId('flash'), 'gemini-4-hydrogen-xhigh');
+  assert.equal(normalizeModelId('pro'), 'gemini-4-neon-high');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cfg-test-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'bridge-config.json'),
+      JSON.stringify({ port: 8787, defaultModel: 'flash', devices: [] }),
+      'utf-8'
+    );
+    const cfg = new ConfigStore(tmpDir);
+    assert.equal(cfg.defaultModel, 'gemini-4-hydrogen-xhigh');
+    const persisted = JSON.parse(fs.readFileSync(path.join(tmpDir, 'bridge-config.json'), 'utf-8'));
+    assert.equal(persisted.defaultModel, 'gemini-4-hydrogen-xhigh');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Bridge HTTP + WebSocket pairing, auth, and command dispatch flow', async () => {
@@ -157,12 +467,35 @@ test('Bridge HTTP + WebSocket pairing, auth, and command dispatch flow', async (
     assert.ok(pairData.token);
     pairedDeviceId = pairData.device.id;
 
-    // 5. Authenticated bootstrap returns conversations & models
+    // 4b. Loopback admin state QR SVG decodes back to valid QR payload and pairs via pairingSecret
+    const adminState = await fetch(`${baseUrl}/_admin/state`).then((r) => r.json());
+    const decodedQr = JSON.parse(decodeQrSvgStrict(adminState.pairing.qrSvg));
+    assert.equal(decodedQr.service, 'antigravity-remote');
+    assert.equal(decodedQr.pin, config.pairingPin);
+    assert.equal(decodedQr.pairingSecret, config.pairingSecret);
+
+    const qrPairRes = await fetch(`${baseUrl}/api/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingSecret: decodedQr.pairingSecret,
+        deviceName: 'QR Phone Test',
+        platform: 'android',
+      }),
+    });
+    assert.equal(qrPairRes.status, 200);
+    const qrPairData = await qrPairRes.json();
+    assert.ok(qrPairData.token);
+    config.revokeDevice(qrPairData.device.id);
+
+    // 5. Authenticated bootstrap returns conversations & current models only
     const boot = await fetch(`${baseUrl}/api/bootstrap`, {
       headers: { Authorization: `Bearer ${pairData.token}` },
     }).then((r) => r.json());
     assert.equal(boot.conversations.length, 1);
     assert.equal(boot.conversations[0].id, convId);
+    const bootModelIds = boot.models.map((m) => m.id);
+    assert.ok(!bootModelIds.includes('flash') && !bootModelIds.includes('pro') && !bootModelIds.includes('flash_lite'));
 
     // 6. WebSocket connects, receives transcript, and dispatches live command
     const wsMessages = [];
@@ -182,7 +515,7 @@ test('Bridge HTTP + WebSocket pairing, auth, and command dispatch flow', async (
       mode: 'continue',
       conversationId: convId,
       prompt: 'Run flutter test now',
-      model: 'pro',
+      model: 'gemini-4-hydrogen-xhigh',
     }));
 
     await new Promise((r) => setTimeout(r, 250));
@@ -190,6 +523,7 @@ test('Bridge HTTP + WebSocket pairing, auth, and command dispatch flow', async (
     assert.ok(wsMessages.some((m) => m.type === 'command_result' && m.requestId === 'req-1' && m.ok === true));
     assert.equal(sentCalls[0].kind, 'continue');
     assert.equal(sentCalls[0].message, 'Run flutter test now');
+    assert.equal(sentCalls[0].opts.model, 'gemini-4-hydrogen-xhigh');
 
     ws.close();
   } finally {

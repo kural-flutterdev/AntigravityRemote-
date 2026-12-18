@@ -4,7 +4,7 @@
   "deviceName": "My-Workstation",
   "allowScreenWatch": true,
   "allowWorkspaceExec": false,
-  "defaultModel": "flash",
+  "defaultModel": "gemini-4-hydrogen-xhigh",
   "devices": [],
   "extraWorkspaces": []
 }

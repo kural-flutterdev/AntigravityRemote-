@@ -54,16 +54,29 @@ function getAntigravityGlobalStorageDir() {
   return path.join(configHome, 'Antigravity', 'User', 'globalStorage');
 }
 
+export const DEFAULT_MODEL_ID = 'gemini-4-hydrogen-xhigh';
+
 export const AVAILABLE_MODELS = [
-  { id: 'flash', label: 'Gemini Flash (Default)', tier: 'fast' },
-  { id: 'pro', label: 'Gemini Pro (Balanced)', tier: 'balanced' },
-  { id: 'flash_lite', label: 'Gemini Flash Lite', tier: 'light' },
-  { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)', tier: 'frontier' },
-  { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', tier: 'frontier' },
+  { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)', tier: 'fast' },
+  { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', tier: 'fast' },
+  { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', tier: 'fast' },
   { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)', tier: 'frontier' },
+  { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', tier: 'frontier' },
   { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', tier: 'frontier' },
   { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', tier: 'orchestrator' },
 ];
+
+const LEGACY_MODEL_ALIASES = {
+  flash: 'gemini-4-hydrogen-xhigh',
+  pro: 'gemini-4-neon-high',
+  flash_lite: 'gemini-4-hydrogen-medium',
+};
+
+export function normalizeModelId(modelId) {
+  const clean = String(modelId || '').trim();
+  if (!clean) return DEFAULT_MODEL_ID;
+  return LEGACY_MODEL_ALIASES[clean] || clean;
+}
 
 export class AntigravityClient {
   #lsAddress;

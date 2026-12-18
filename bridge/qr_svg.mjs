@@ -1,4 +1,4 @@
-// Pure JS ISO/IEC 18004 QR Code generator (Byte mode, ECC Level L, Versions 1..12)
+// Pure JS ISO/IEC 18004 QR Code generator (Byte mode, ECC Level L, Versions 1..20)
 
 const EXP = new Uint8Array(512);
 const LOG = new Uint8Array(256);
@@ -48,7 +48,7 @@ function rsEncode(data, ecLen) {
   return res.slice(data.length);
 }
 
-// Level L specs for versions 1..12: [totalDataCodewords, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data]
+// Level L specs for versions 1..20: [totalDataCodewords, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data]
 const VERSION_L = {
   1:  [19,  7, 1, 19, 0, 0],
   2:  [34, 10, 1, 34, 0, 0],
@@ -62,6 +62,14 @@ const VERSION_L = {
   10: [274, 18, 2, 68, 2, 69],
   11: [324, 20, 4, 81, 0, 0],
   12: [370, 24, 2, 92, 2, 93],
+  13: [428, 26, 4, 107, 0, 0],
+  14: [461, 30, 3, 115, 1, 116],
+  15: [523, 22, 5, 87, 1, 88],
+  16: [589, 24, 5, 98, 1, 99],
+  17: [647, 28, 1, 107, 5, 108],
+  18: [721, 30, 5, 120, 1, 121],
+  19: [795, 28, 3, 113, 4, 114],
+  20: [861, 28, 3, 107, 5, 108],
 };
 
 const ALIGNMENT_POS = {
@@ -77,6 +85,14 @@ const ALIGNMENT_POS = {
   10: [6, 28, 50],
   11: [6, 30, 54],
   12: [6, 32, 58],
+  13: [6, 34, 62],
+  14: [6, 26, 46, 66],
+  15: [6, 26, 48, 70],
+  16: [6, 26, 50, 74],
+  17: [6, 30, 54, 78],
+  18: [6, 30, 56, 82],
+  19: [6, 30, 58, 86],
+  20: [6, 34, 62, 90],
 };
 
 const VERSION_INFO = {
@@ -86,6 +102,14 @@ const VERSION_INFO = {
   10: 0x0a4d3,
   11: 0x0bbf6,
   12: 0x0c762,
+  13: 0x0d847,
+  14: 0x0e60d,
+  15: 0x0f928,
+  16: 0x10b78,
+  17: 0x1145d,
+  18: 0x12a17,
+  19: 0x13532,
+  20: 0x149a6,
 };
 
 // Format strings for EC Level L (01) and masks 0..7
@@ -95,13 +119,13 @@ const FORMAT_L = [
 ];
 
 function chooseVersion(byteLen) {
-  for (let v = 1; v <= 12; v += 1) {
+  for (let v = 1; v <= 20; v += 1) {
     const countBits = v <= 9 ? 8 : 16;
     const totalBits = 4 + countBits + byteLen * 8;
     const maxDataBytes = VERSION_L[v][0];
     if (totalBits <= maxDataBytes * 8) return v;
   }
-  throw new Error('Payload too long for QR v1..v12');
+  throw new Error('Payload too long for QR v1..v20');
 }
 
 function encodeCodewords(bytes, version) {
@@ -281,13 +305,15 @@ function buildMatrix(version, codewords) {
     for (let i = 0; i < 15; i += 1) {
       const dark = ((fmt >> i) & 1) === 1;
       const val = dark ? 2 : 1;
-      if (i < 6) mGrid[8][i] = val;
-      else if (i < 8) mGrid[8][i + 1] = val;
-      else mGrid[8][size - 15 + i] = val;
+      // Copy 1 (top-left): bits 0..5 at (0..5, 8), 6 at (7, 8), 7 at (8, 8), 8 at (8, 7), 9..14 at (8, 5..0)
+      if (i < 6) mGrid[i][8] = val;
+      else if (i < 8) mGrid[i + 1][8] = val;
+      else if (i < 9) mGrid[8][15 - i] = val;
+      else mGrid[8][14 - i] = val;
 
-      if (i < 8) mGrid[size - 1 - i][8] = val;
-      else if (i < 9) mGrid[15 - i][8] = val;
-      else mGrid[14 - i][8] = val;
+      // Copy 2 (top-right + bottom-left): bits 0..7 at (8, size-1..size-8), 8..14 at (size-7..size-1, 8)
+      if (i < 8) mGrid[8][size - 1 - i] = val;
+      else mGrid[size - 15 + i][8] = val;
     }
   };
 
@@ -319,6 +345,35 @@ function buildMatrix(version, codewords) {
         const d = isDark(r, c);
         if (d === isDark(r, c + 1) && d === isDark(r + 1, c) && d === isDark(r + 1, c + 1)) {
           score += 3;
+        }
+      }
+    }
+    // N3: finder-like 1:1:3:1:1 patterns with 4 light modules on either side
+    const matchesFinderLike = (seq) =>
+      seq[0] && !seq[1] && seq[2] && seq[3] && seq[4] && !seq[5] && seq[6];
+    for (let r = 0; r < size; r += 1) {
+      for (let c = 0; c <= size - 11; c += 1) {
+        const rowWin = [
+          isDark(r, c), isDark(r, c + 1), isDark(r, c + 2), isDark(r, c + 3),
+          isDark(r, c + 4), isDark(r, c + 5), isDark(r, c + 6), isDark(r, c + 7),
+          isDark(r, c + 8), isDark(r, c + 9), isDark(r, c + 10),
+        ];
+        if (
+          (!rowWin[0] && !rowWin[1] && !rowWin[2] && !rowWin[3] && matchesFinderLike(rowWin.slice(4))) ||
+          (matchesFinderLike(rowWin.slice(0, 7)) && !rowWin[7] && !rowWin[8] && !rowWin[9] && !rowWin[10])
+        ) {
+          score += 40;
+        }
+        const colWin = [
+          isDark(c, r), isDark(c + 1, r), isDark(c + 2, r), isDark(c + 3, r),
+          isDark(c + 4, r), isDark(c + 5, r), isDark(c + 6, r), isDark(c + 7, r),
+          isDark(c + 8, r), isDark(c + 9, r), isDark(c + 10, r),
+        ];
+        if (
+          (!colWin[0] && !colWin[1] && !colWin[2] && !colWin[3] && matchesFinderLike(colWin.slice(4))) ||
+          (matchesFinderLike(colWin.slice(0, 7)) && !colWin[7] && !colWin[8] && !colWin[9] && !colWin[10])
+        ) {
+          score += 40;
         }
       }
     }
@@ -363,17 +418,25 @@ export function generateQrMatrix(text) {
   return buildMatrix(version, codewords);
 }
 
-export function generateQrSvg(text, { sizePx = 220, margin = 3 } = {}) {
+export function generateQrSvg(text, { sizePx = 240, margin = 4 } = {}) {
   const matrix = generateQrMatrix(text);
   const n = matrix.length;
   const total = n + margin * 2;
   const rects = [];
   for (let r = 0; r < n; r += 1) {
-    for (let c = 0; c < n; c += 1) {
-      if (matrix[r][c]) {
-        rects.push(`M${c + margin},${r + margin}h1v1h-1z`);
+    let c = 0;
+    while (c < n) {
+      if (!matrix[r][c]) {
+        c += 1;
+        continue;
       }
+      const start = c;
+      while (c < n && matrix[r][c]) {
+        c += 1;
+      }
+      const run = c - start;
+      rects.push(`M${start + margin},${r + margin}h${run}v1h-${run}z`);
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${rects.join('')}" fill="#0f172a"/></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${rects.join('')}" fill="#000000"/></svg>`;
 }

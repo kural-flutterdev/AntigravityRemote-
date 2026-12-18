@@ -105,7 +105,7 @@ Rendered locally as SVG via an ISO/IEC 18004 pure-JS encoder (Byte mode, ECC Lev
 - `{"type": "watch_conversation", "conversationId": "<uuid>"}`
 - `{"type": "screen_subscribe", "enabled": true, "config": {"fps": 4, "width": 960, "quality": 65, "target": "antigravity"}}`
 - `{"type": "screen_config", "fps": 8, "width": 1280, "quality": 80, "target": "desktop"}`
-- `{"type": "command", "requestId": "req-1", "mode": "new|continue|shell", "conversationId": "...", "prompt": "...", "model": "flash", "projectId": "..."}`
+- `{"type": "command", "requestId": "req-1", "mode": "new|continue|shell", "conversationId": "...", "prompt": "...", "model": "gemini-4-hydrogen-xhigh", "projectId": "..."}`
 
 ### Server -> Client
 - **Text JSON Frames**: `welcome`, `pong`, `conversations_list`, `transcript_update`, `command_accepted`, `command_result`, `agent_finished`, `screen_status`.

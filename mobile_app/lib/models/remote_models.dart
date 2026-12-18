@@ -83,15 +83,25 @@ class QrPairingPayload {
 
   static QrPairingPayload? tryParse(String raw) {
     try {
-      final decoded = jsonDecode(raw.trim());
+      final cleaned = raw.replaceFirst(RegExp(r'^\uFEFF'), '').trim();
+      if (cleaned.isEmpty) return null;
+      final decoded = jsonDecode(cleaned);
       if (decoded is! Map<String, dynamic>) return null;
       if (decoded['service'] != 'antigravity-remote') return null;
+      final pin = decoded['pin']?.toString().trim() ?? '';
+      final pairingSecret = decoded['pairingSecret']?.toString().trim() ?? '';
+      if (pin.isEmpty && pairingSecret.isEmpty) return null;
+      final hosts = (decoded['hosts'] as List?)
+              ?.map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          [];
       return QrPairingPayload(
         name: decoded['name']?.toString() ?? 'Antigravity PC',
-        hosts: (decoded['hosts'] as List?)?.map((e) => e.toString()).toList() ?? [],
+        hosts: hosts,
         port: int.tryParse(decoded['port']?.toString() ?? '') ?? 8787,
-        pin: decoded['pin']?.toString() ?? '',
-        pairingSecret: decoded['pairingSecret']?.toString() ?? '',
+        pin: pin,
+        pairingSecret: pairingSecret,
       );
     } catch (_) {
       return null;
@@ -296,8 +306,8 @@ class ModelOption {
 
   factory ModelOption.fromJson(Map<String, dynamic> json) {
     return ModelOption(
-      id: json['id']?.toString() ?? 'flash',
-      label: json['label']?.toString() ?? json['id']?.toString() ?? 'Flash',
+      id: json['id']?.toString() ?? 'gemini-4-hydrogen-xhigh',
+      label: json['label']?.toString() ?? json['id']?.toString() ?? 'Gemini 4 Hydrogen (XHigh)',
       tier: json['tier']?.toString() ?? 'fast',
     );
   }

@@ -263,8 +263,14 @@ class _PairingScreenState extends State<PairingScreen> {
                     Expanded(
                       child: FilledButton.icon(
                         onPressed: _pairing ? null : _scanQr,
-                        icon: const Icon(Icons.qr_code_scanner_rounded, size: 19),
-                        label: const Text('Scan Host QR'),
+                        icon: _pairing
+                            ? const SizedBox(
+                                width: 17,
+                                height: 17,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.qr_code_scanner_rounded, size: 19),
+                        label: Text(_pairing ? 'Connecting...' : 'Scan Host QR'),
                       ),
                     ),
                     const SizedBox(width: 10),

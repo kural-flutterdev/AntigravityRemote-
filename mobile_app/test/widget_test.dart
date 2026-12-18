@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:antigravity_remote/main.dart';
 import 'package:antigravity_remote/models/remote_models.dart';
 import 'package:antigravity_remote/screens/home_shell.dart';
+import 'package:antigravity_remote/screens/qr_scanner_screen.dart';
 import 'package:antigravity_remote/screens/workspace_screen.dart';
 import 'package:antigravity_remote/services/bridge_api_client.dart';
 import 'package:antigravity_remote/services/lan_discovery_service.dart';
@@ -12,8 +13,11 @@ import 'package:antigravity_remote/theme/app_theme.dart';
 import 'package:antigravity_remote/widgets/command_composer.dart';
 import 'package:antigravity_remote/widgets/project_allocator_sheet.dart';
 import 'package:antigravity_remote/widgets/timeline_card.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _NoopLanDiscovery implements LanDiscoveryPlatform {
@@ -85,22 +89,158 @@ class _TestWorkspaceController extends RemoteController {
 }
 
 void main() {
-  test('QrPairingPayload.tryParse parses valid payload and rejects unrelated QR', () {
+  test('QrPairingPayload.tryParse parses valid payload and rejects unrelated or credential-less QR', () {
     final valid = jsonEncode({
       'service': 'antigravity-remote',
       'name': 'Workstation',
-      'hosts': ['192.168.1.25'],
+      'hosts': ['192.168.1.25', ''],
       'port': 8787,
       'pin': '654321',
       'pairingSecret': 'sec123',
     });
-    final parsed = QrPairingPayload.tryParse(valid);
+    final parsed = QrPairingPayload.tryParse('\uFEFF $valid ');
     expect(parsed, isNotNull);
     expect(parsed!.name, 'Workstation');
     expect(parsed.hosts, ['192.168.1.25']);
     expect(parsed.port, 8787);
     expect(parsed.pin, '654321');
+    expect(parsed.pairingSecret, 'sec123');
     expect(QrPairingPayload.tryParse('https://example.com'), isNull);
+    // UDP discovery announcements carry service but no pin/pairingSecret
+    expect(
+      QrPairingPayload.tryParse(jsonEncode({
+        'service': 'antigravity-remote',
+        'hosts': ['192.168.1.25'],
+        'port': 8787,
+      })),
+      isNull,
+    );
+  });
+
+  test('BridgeApiClient.pickReachableBaseUrl selects healthy bridge and falls back to 127.0.0.1 for USB ADB', () async {
+    final lanClient = MockClient((req) async {
+      if (req.url.host == '172.25.0.1') {
+        return http.Response('error', 503);
+      }
+      if (req.url.host == '192.168.1.50' && req.url.path == '/api/health') {
+        return http.Response(
+          jsonEncode({'ok': true, 'service': 'antigravity-remote'}),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final lanApi = BridgeApiClient(client: lanClient);
+    expect(
+      await lanApi.pickReachableBaseUrl(['172.25.0.1', '192.168.1.50'], 8787),
+      'http://192.168.1.50:8787',
+    );
+
+    final usbFallbackClient = MockClient((req) async {
+      if (req.url.host == '127.0.0.1' && req.url.path == '/api/health') {
+        return http.Response(
+          jsonEncode({'ok': true, 'service': 'antigravity-remote'}),
+          200,
+        );
+      }
+      throw http.ClientException('unreachable', req.url);
+    });
+    final usbApi = BridgeApiClient(client: usbFallbackClient);
+    expect(
+      await usbApi.pickReachableBaseUrl(['192.168.1.50'], 8787),
+      'http://127.0.0.1:8787',
+    );
+  });
+
+  test('RemoteController.pairWithHost keeps hasActiveSession false when bootstrap fails', () async {
+    SharedPreferences.setMockInitialValues({});
+    final client = MockClient((req) async {
+      if (req.url.path == '/api/pair') {
+        return http.Response(
+          jsonEncode({
+            'token': 'tok-123',
+            'device': {'id': 'dev-1', 'name': 'Phone', 'platform': 'android'},
+            'host': {'deviceName': 'TestPC', 'port': 8787},
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/bootstrap') {
+        return http.Response(jsonEncode({'error': 'Bootstrap failed'}), 500);
+      }
+      return http.Response('{}', 404);
+    });
+
+    final controller = RemoteController(
+      api: BridgeApiClient(client: client),
+      discovery: _NoopLanDiscovery(),
+    );
+
+    await expectLater(
+      controller.pairWithHost(
+        baseUrl: 'http://192.168.1.50:8787',
+        pairingSecret: 'sec123',
+      ),
+      throwsA(isA<BridgeApiException>()),
+    );
+    expect(controller.hasActiveSession, isFalse);
+    expect(controller.phase, ConnectionPhase.disconnected);
+    expect(
+      controller.models.any((m) => m.id == 'flash' || m.id == 'pro' || m.id == 'flash_lite'),
+      isFalse,
+    );
+    expect(controller.selectedModelId, 'gemini-4-hydrogen-xhigh');
+    controller.dispose();
+  });
+
+  testWidgets(
+    'QrScannerScreen paste mode rejects invalid text and returns parsed QrPairingPayload',
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    (tester) async {
+      QrPairingPayload? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () async {
+                  result = await Navigator.of(ctx).push<QrPairingPayload>(
+                    MaterialPageRoute(builder: (_) => const QrScannerScreen()),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'not-json');
+    await tester.tap(find.text('Pair with Payload'));
+    await tester.pump();
+    expect(find.text('Not an Antigravity Remote pairing QR code.'), findsOneWidget);
+    expect(result, isNull);
+
+    final validJson = jsonEncode({
+      'service': 'antigravity-remote',
+      'name': 'Workstation',
+      'hosts': ['192.168.1.50'],
+      'port': 8787,
+      'pin': '123456',
+      'pairingSecret': 'sec999',
+    });
+    await tester.enterText(find.byType(TextField), validJson);
+    await tester.tap(find.text('Pair with Payload'));
+    await tester.pumpAndSettle();
+
+    expect(result, isNotNull);
+    expect(result!.pairingSecret, 'sec999');
+    expect(result!.hosts, ['192.168.1.50']);
   });
 
   test('ScreenFrame.tryDecodeBinary decodes magic header, metadata, and JPEG payload', () {
@@ -242,6 +382,22 @@ void main() {
 
     expect(find.text('Active Chat'), findsOneWidget);
     expect(find.textContaining('Reply in'), findsOneWidget);
+
+    // Tapping the model pill opens Choose model sheet with current models only (no legacy flash/pro/flash_lite)
+    await tester.tap(find.text('Gemini 4 Hydrogen'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose model'), findsOneWidget);
+    expect(find.text('Gemini 4 Hydrogen (XHigh)'), findsOneWidget);
+    expect(find.text('Gemini 4 Neon (XHigh)'), findsOneWidget);
+    expect(find.text('Gemini Flash (Default)'), findsNothing);
+    expect(find.text('Gemini Pro (Balanced)'), findsNothing);
+    expect(find.text('Gemini Flash Lite'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('Orchestrator (Neon)'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Orchestrator (Neon)'), findsOneWidget);
 
     controller.dispose();
   });

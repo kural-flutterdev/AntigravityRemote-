@@ -12,6 +12,16 @@ export const AUDIT_LOG_PATH = path.join(DATA_DIR, 'command-audit.jsonl');
 
 const DEFAULT_PORT = 8787;
 const DEFAULT_DISCOVERY_PORT = 8788;
+const DEFAULT_MODEL_ID = 'gemini-4-hydrogen-xhigh';
+const LEGACY_MODEL_ALIASES = new Set(['flash', 'pro', 'flash_lite']);
+
+function normalizeDefaultModel(modelId) {
+  const clean = typeof modelId === 'string' ? modelId.trim() : '';
+  if (!clean || LEGACY_MODEL_ALIASES.has(clean)) {
+    return DEFAULT_MODEL_ID;
+  }
+  return clean;
+}
 
 function ensureDataDir() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -29,6 +39,8 @@ export function generateSecret(bytes = 24) {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
+const VIRTUAL_IFACE_RE = /(vethernet|wsl|hyper-v|virtualbox|vmware|vmnet|vbox|docker|br-|tun\b|tap\b|tailscale|zerotier|hamachi|loopback)/i;
+
 export function getLanAddresses() {
   const ifaces = os.networkInterfaces();
   const addresses = [];
@@ -42,6 +54,12 @@ export function getLanAddresses() {
       }
     }
   }
+  addresses.sort((a, b) => {
+    const av = VIRTUAL_IFACE_RE.test(a.interface) ? 1 : 0;
+    const bv = VIRTUAL_IFACE_RE.test(b.interface) ? 1 : 0;
+    if (av !== bv) return av - bv;
+    return a.interface.localeCompare(b.interface);
+  });
   return addresses;
 }
 
@@ -96,19 +114,24 @@ export class ConfigStore {
       deviceName: os.hostname(),
       allowScreenWatch: true,
       allowWorkspaceExec: false,
-      defaultModel: 'flash',
+      defaultModel: DEFAULT_MODEL_ID,
       devices: [], // { id, name, platform, tokenHash, createdAt, lastSeenAt }
       extraWorkspaces: [],
     };
     try {
       if (fs.existsSync(this.#configPath)) {
         const raw = JSON.parse(fs.readFileSync(this.#configPath, 'utf-8'));
-        return {
+        const loaded = {
           ...defaults,
           ...raw,
+          defaultModel: normalizeDefaultModel(raw.defaultModel),
           devices: Array.isArray(raw.devices) ? raw.devices : [],
           extraWorkspaces: Array.isArray(raw.extraWorkspaces) ? raw.extraWorkspaces : [],
         };
+        if (raw.defaultModel !== loaded.defaultModel) {
+          this.#save(loaded);
+        }
+        return loaded;
       }
     } catch {
       // Corrupt config falls back safely to defaults
@@ -145,7 +168,7 @@ export class ConfigStore {
   }
 
   get defaultModel() {
-    return this.#state.defaultModel || 'flash';
+    return normalizeDefaultModel(this.#state.defaultModel);
   }
 
   get pairingPin() {
@@ -169,7 +192,9 @@ export class ConfigStore {
   updateSettings({ allowScreenWatch, allowWorkspaceExec, defaultModel, deviceName }) {
     if (typeof allowScreenWatch === 'boolean') this.#state.allowScreenWatch = allowScreenWatch;
     if (typeof allowWorkspaceExec === 'boolean') this.#state.allowWorkspaceExec = allowWorkspaceExec;
-    if (typeof defaultModel === 'string' && defaultModel.trim()) this.#state.defaultModel = defaultModel.trim();
+    if (typeof defaultModel === 'string' && defaultModel.trim()) {
+      this.#state.defaultModel = normalizeDefaultModel(defaultModel);
+    }
     if (typeof deviceName === 'string' && deviceName.trim()) this.#state.deviceName = deviceName.trim();
     this.#save();
     return this.publicSettings();
@@ -284,7 +309,7 @@ export class ConfigStore {
   }
 
   buildQrPayload() {
-    const hosts = getLanAddresses().map((x) => x.address);
+    const hosts = [...new Set(getLanAddresses().map((x) => x.address))].slice(0, 6);
     return {
       service: 'antigravity-remote',
       version: 1,

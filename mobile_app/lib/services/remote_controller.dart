@@ -31,16 +31,22 @@ class RemoteController extends ChangeNotifier {
   bool _allowWorkspaceExec = false;
   bool? _darkModeOverride;
 
+  static const _defaultModelId = 'gemini-4-hydrogen-xhigh';
+
   List<AgentConversation> _conversations = [];
   List<ProjectWorkspace> _projects = [];
   List<ModelOption> _models = const [
-    ModelOption(id: 'flash', label: 'Gemini Flash (Default)', tier: 'fast'),
-    ModelOption(id: 'pro', label: 'Gemini Pro (Balanced)', tier: 'balanced'),
-    ModelOption(id: 'flash_lite', label: 'Gemini Flash Lite', tier: 'light'),
+    ModelOption(id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)', tier: 'fast'),
+    ModelOption(id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', tier: 'fast'),
+    ModelOption(id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', tier: 'fast'),
+    ModelOption(id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)', tier: 'frontier'),
+    ModelOption(id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', tier: 'frontier'),
+    ModelOption(id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', tier: 'frontier'),
+    ModelOption(id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', tier: 'orchestrator'),
   ];
 
   String? _selectedConversationId;
-  String _selectedModelId = 'flash';
+  String _selectedModelId = _defaultModelId;
   String _selectedProjectId = 'outside-of-project';
   String _selectedRunState = 'RUN_STATE_IDLE';
   List<TimelineStep> _timeline = [];
@@ -248,8 +254,14 @@ class RemoteController extends ChangeNotifier {
       _savedHosts.removeWhere((h) => h.baseUrl == normalized);
       _savedHosts.insert(0, profile);
       _activeHost = profile;
-      await _persistHosts();
-      await _bootstrapAndConnectWs();
+      try {
+        await _bootstrapAndConnectWs();
+        await _persistHosts();
+      } catch (e) {
+        _activeHost = null;
+        await _persistHosts();
+        rethrow;
+      }
     } catch (e) {
       _phase = ConnectionPhase.disconnected;
       _lastError = e.toString();
@@ -365,6 +377,14 @@ class RemoteController extends ChangeNotifier {
     final rawModels = (boot['models'] as List?)?.whereType<Map<String, dynamic>>().toList();
     if (rawModels != null && rawModels.isNotEmpty) {
       _models = rawModels.map(ModelOption.fromJson).toList();
+    }
+    if (_models.isNotEmpty && !_models.any((m) => m.id == _selectedModelId)) {
+      final serverDefault = settings['defaultModel']?.toString() ?? '';
+      if (_models.any((m) => m.id == serverDefault)) {
+        _selectedModelId = serverDefault;
+      } else {
+        _selectedModelId = _models.first.id;
+      }
     }
 
     final rawProjects = (boot['projects'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];

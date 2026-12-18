@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { AVAILABLE_MODELS, AntigravityClient } from './antigravity_client.mjs';
+import { AVAILABLE_MODELS, AntigravityClient, normalizeModelId } from './antigravity_client.mjs';
 import { ConfigStore, getLanAddresses, resolveAppDataDir } from './config.mjs';
 import { LanDiscovery } from './discovery.mjs';
 import { generateQrSvg } from './qr_svg.mjs';
@@ -188,7 +188,7 @@ export async function createBridgeRuntime(options = {}) {
         pin: config.pairingPin,
         hosts: qrPayload.hosts,
         qrPayload,
-        qrSvg: generateQrSvg(qrText, { sizePx: 210, margin: 3 }),
+        qrSvg: generateQrSvg(qrText, { sizePx: 240, margin: 4 }),
       },
       devices: config.listDevices(),
       audit: config.readRecentAudit(30),
@@ -210,7 +210,7 @@ export async function createBridgeRuntime(options = {}) {
   async function executePhoneCommand(device, payload) {
     const mode = payload.mode || (payload.conversationId ? 'continue' : 'new');
     const prompt = String(payload.prompt || '').trim();
-    const model = payload.model || config.defaultModel;
+    const model = normalizeModelId(payload.model || config.defaultModel);
     const projectId = payload.projectId;
     const title = payload.title;
 
@@ -255,7 +255,7 @@ export async function createBridgeRuntime(options = {}) {
     }
 
     const result = await antigravity.sendMessageToConversation(payload.conversationId, prompt, {
-      model: payload.model || undefined,
+      model: payload.model ? normalizeModelId(payload.model) : undefined,
       projectId,
       asUser: true,
     });

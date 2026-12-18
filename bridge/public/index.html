@@ -152,6 +152,7 @@
         <div id="pinText" class="pin">------</div>
         <div class="row">
           <button class="primary" onclick="rotatePin()">Rotate PIN &amp; QR</button>
+          <button onclick="copyQrPayload()">Copy QR JSON</button>
           <button onclick="enableAdbReverse()">USB ADB Bridge</button>
         </div>
       </div>
@@ -192,27 +193,38 @@
       });
     };
 
+    let lastQrPayload = null;
+    let lastQrSvg = '';
+
     function setToast(msg) {
       document.getElementById('toast').textContent = msg || '';
       if (msg) setTimeout(() => { document.getElementById('toast').textContent = ''; }, 4000);
     }
 
     async function refreshAll() {
-      const res = await apiFetch('/_admin/state');
-      if (!res.ok) return;
-      const data = await res.json();
+      try {
+        const res = await apiFetch('/_admin/state');
+        if (!res.ok) {
+          setToast(`Bridge status error (${res.status})`);
+          return;
+        }
+        const data = await res.json();
 
-      const badge = document.getElementById('sidecarBadge');
-      if (data.antigravity.connected) {
-        badge.textContent = data.antigravity.sidecarMode ? 'Sidecar Active' : 'LS Connected';
-        badge.className = 'badge';
-      } else {
-        badge.textContent = 'Standalone Mode';
-        badge.className = 'badge warn';
-      }
+        const badge = document.getElementById('sidecarBadge');
+        if (data.antigravity.connected) {
+          badge.textContent = data.antigravity.sidecarMode ? 'Sidecar Active' : 'LS Connected';
+          badge.className = 'badge';
+        } else {
+          badge.textContent = 'Standalone Mode';
+          badge.className = 'badge warn';
+        }
 
-      document.getElementById('pinText').textContent = data.pairing.pin;
-      document.getElementById('qrBox').innerHTML = data.pairing.qrSvg;
+        document.getElementById('pinText').textContent = data.pairing.pin;
+        lastQrPayload = data.pairing.qrPayload || null;
+        if (data.pairing.qrSvg && data.pairing.qrSvg !== lastQrSvg) {
+          lastQrSvg = data.pairing.qrSvg;
+          document.getElementById('qrBox').innerHTML = data.pairing.qrSvg;
+        }
 
       const hostsHtml = (data.pairing.hosts || []).map(ip =>
         `<div class="kv"><span>Wi-Fi Endpoint</span><span class="mono">${ip}:${data.settings.port}</span></div>`
@@ -255,6 +267,25 @@
           </div>
         `).join('')
         : '<div class="mono">No remote commands received yet.</div>';
+      } catch (err) {
+        setToast(`Refresh error: ${err && err.message ? err.message : err}`);
+      }
+    }
+
+    async function copyQrPayload() {
+      if (!lastQrPayload) {
+        setToast('QR payload not loaded yet.');
+        return;
+      }
+      const text = JSON.stringify(lastQrPayload);
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          setToast('QR pairing JSON copied to clipboard.');
+          return;
+        }
+      } catch (_) {}
+      window.prompt('Copy QR pairing JSON:', text);
     }
 
     function escapeHtml(s) {
