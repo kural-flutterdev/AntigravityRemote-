@@ -8,9 +8,9 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)](bridge/package.json)
-[![Flutter](https://img.shields.io/badge/Flutter-3.24%2B-02569B?logo=flutter&logoColor=white)](mobile_app/pubspec.yaml)
+[![Flutter](https://img.shields.io/badge/Flutter-3.44%2B-02569B?logo=flutter&logoColor=white)](mobile_app/pubspec.yaml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](bridge/requirements.txt)
-[![CI](https://github.com/Kural002/AntigravityRemote-/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![CI](https://github.com/kural-flutterdev/AntigravityRemote-/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 
 [Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Easy Connect](#easy-connect-one-click-launcher) · [Security](#security-model) · [Development & Tests](#development--tests)
 
@@ -81,13 +81,13 @@ flowchart LR
 | --- | --- | --- |
 | [Node.js](https://nodejs.org/) | `22+` | Host Bridge server & sidecar (`zero npm dependencies`) |
 | [Python](https://www.python.org/) | `3.10+` | Optional: live desktop/window screen streaming |
-| [Flutter](https://flutter.dev/) | `3.24+` | Building/running the mobile, desktop, or web app |
+| [Flutter](https://flutter.dev/) | `3.44+` | Building/running the mobile, desktop, or web app (Dart `3.12+`) |
 | [Android Platform-Tools (`adb`)](https://developer.android.com/tools/releases/platform-tools) | Latest | Optional: USB cable mode & Easy Connect app launch |
 
 ### 2. Clone & Install Optional Screen-Streaming Dependencies
 
 ```bash
-git clone https://github.com/Kural002/AntigravityRemote-.git
+git clone https://github.com/kural-flutterdev/AntigravityRemote-.git
 cd AntigravityRemote-
 
 # Optional: enable live PC screen streaming in the Screen tab

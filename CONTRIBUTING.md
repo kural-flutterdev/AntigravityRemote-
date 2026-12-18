@@ -7,7 +7,7 @@ Thank you for your interest in contributing to **Antigravity Remote**!
 ### Prerequisites
 - **Node.js 22+** (the Host Bridge uses zero third-party npm packages)
 - **Python 3.10+** (optional, for live desktop/window screen streaming)
-- **Flutter 3.24+ / Dart 3.10+** (for the mobile/desktop/web client)
+- **Flutter 3.44+ / Dart 3.12+** (for the mobile/desktop/web client)
 - **Android SDK / `adb`** (optional, for APK builds and USB ADB tunneling)
 
 ### Running Tests Locally
