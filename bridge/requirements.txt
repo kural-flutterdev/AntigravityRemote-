@@ -1,0 +1,4 @@
+# Optional Python dependencies for live desktop/window screen streaming (bridge/screen_stream.py)
+pillow>=10.0.0
+psutil>=5.9.0; platform_system == "Windows"
+pywin32>=306; platform_system == "Windows"

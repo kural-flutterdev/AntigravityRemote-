@@ -1,0 +1,778 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { AVAILABLE_MODELS, AntigravityClient } from './antigravity_client.mjs';
+import { ConfigStore, getLanAddresses, resolveAppDataDir } from './config.mjs';
+import { LanDiscovery } from './discovery.mjs';
+import { generateQrSvg } from './qr_svg.mjs';
+import { ScreenStreamManager } from './screen_manager.mjs';
+import { TranscriptStore, isValidConversationId } from './transcript_watcher.mjs';
+import {
+  enableAdbReverse,
+  execWorkspaceShellCommand,
+  getGitDiff,
+  getSystemTelemetry,
+  inspectGitWorkspace,
+  listWorkspaceDirectory,
+  readWorkspaceFile,
+} from './workspace_inspector.mjs';
+import { acceptWebSocketUpgrade } from './ws_server.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DASHBOARD_HTML = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf-8');
+
+const MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+};
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(data));
+}
+
+function readJsonBody(req, maxBytes = 256 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (c) => {
+      total += c.length;
+      if (total > maxBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf-8').trim();
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('Invalid JSON payload'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function isLoopbackRemote(req) {
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+async function tryLoadSidecarSdk() {
+  try {
+    return await import('sidecar_sdk');
+  } catch {
+    const appData = process.env.ANTIGRAVITY_APP_DATA_DIR || path.join(os.homedir(), '.gemini', 'antigravity');
+    const candidate = path.join(appData, 'lib', 'node_modules', 'sidecar_sdk', 'index.mjs');
+    if (fs.existsSync(candidate)) {
+      return await import(pathToFileURL(candidate).href);
+    }
+    return null;
+  }
+}
+
+export async function createBridgeRuntime(options = {}) {
+  const config = options.config || new ConfigStore();
+  const antigravity = options.antigravity || new AntigravityClient();
+  const transcripts = options.transcripts || new TranscriptStore(options.appDataDir || resolveAppDataDir());
+  const screenManager = options.screenManager || new ScreenStreamManager();
+  screenManager.setEnabled(config.allowScreenWatch);
+
+  const wsClients = new Set();
+  const watchedConversations = new Map(); // convId -> { rawCount, updatedAt, runState }
+  let convPollTimer = null;
+  let lastConversationsSnapshot = [];
+
+  const discovery = new LanDiscovery(config, () => ({
+    sidecarConnected: antigravity.isConnected,
+  }));
+
+  function broadcastJson(eventObj) {
+    const str = JSON.stringify(eventObj);
+    for (const client of wsClients) {
+      if (!client.isOpen) {
+        wsClients.delete(client);
+        continue;
+      }
+      client.sendText(str);
+    }
+  }
+
+  async function buildConversationsList(includeArchived = false) {
+    if (antigravity.isConnected) {
+      if (typeof antigravity.refreshDesktopWorkspacesFromStateDb === 'function') {
+        await antigravity.refreshDesktopWorkspacesFromStateDb();
+      }
+      const page1 = await antigravity.listConversations({ pageSize: 100, includeArchived });
+      let raw = page1.conversations || [];
+      if (page1.nextPageToken) {
+        try {
+          const page2 = await antigravity.listConversations({
+            pageSize: 100,
+            pageToken: page1.nextPageToken,
+            includeArchived,
+          });
+          raw = raw.concat(page2.conversations || []);
+        } catch {
+          // Ignore pagination errors on second page
+        }
+      }
+      if (typeof antigravity.resolveProjectIdsFromConversations === 'function') {
+        await antigravity.resolveProjectIdsFromConversations(raw);
+      }
+      const items = raw.map((c) => {
+        const pid = c.metadata?.projectId || 'outside-of-project';
+        const resolvedName = typeof antigravity.getProjectLabel === 'function'
+          ? antigravity.getProjectLabel(pid)
+          : null;
+        return {
+          id: c.id,
+          title: c.annotations?.title || c.state?.summary || 'Untitled conversation',
+          summary: c.state?.summary || '',
+          runState: c.state?.runState || 'RUN_STATE_IDLE',
+          updateTime: c.state?.updateTime || c.metadata?.createTime || null,
+          createTime: c.metadata?.createTime || null,
+          projectId: pid,
+          projectName: resolvedName || (pid === 'outside-of-project' ? 'Global' : null),
+          pinned: Boolean(c.annotations?.pinned),
+          starred: Boolean(c.annotations?.starred),
+          archived: Boolean(c.annotations?.archived),
+          tags: c.annotations?.tags || [],
+        };
+      });
+      return items;
+    }
+    return transcripts.listLocalConversationIds().map((local) => {
+      const tl = transcripts.readTimeline(local.id);
+      const firstUser = tl.timeline.find((t) => t.kind === 'user');
+      return {
+        id: local.id,
+        title: firstUser?.text?.slice(0, 60) || `Session ${local.id.slice(0, 8)}`,
+        summary: firstUser?.text || '',
+        runState: 'RUN_STATE_IDLE',
+        updateTime: local.updatedAt,
+        createTime: local.updatedAt,
+        projectId: 'outside-of-project',
+        pinned: false,
+        starred: false,
+        archived: false,
+        tags: ['local-transcript'],
+      };
+    });
+  }
+
+  async function buildAdminState() {
+    const qrPayload = config.buildQrPayload();
+    const qrText = JSON.stringify(qrPayload);
+    const telemetry = await getSystemTelemetry();
+    return {
+      antigravity: antigravity.statusSummary,
+      settings: config.publicSettings(),
+      pairing: {
+        pin: config.pairingPin,
+        hosts: qrPayload.hosts,
+        qrPayload,
+        qrSvg: generateQrSvg(qrText, { sizePx: 210, margin: 3 }),
+      },
+      devices: config.listDevices(),
+      audit: config.readRecentAudit(30),
+      telemetry,
+      wsClients: wsClients.size,
+      screenStreaming: screenManager.isStreaming,
+    };
+  }
+
+  function resolveWorkspacePath(projectIdOrPath) {
+    const projects = antigravity.listProjects(config.extraWorkspaces);
+    const byId = projects.find((p) => p.id === projectIdOrPath);
+    if (byId) return byId.path;
+    const byPath = projects.find((p) => p.path.toLowerCase() === String(projectIdOrPath || '').toLowerCase());
+    if (byPath) return byPath.path;
+    throw new Error(`Unknown project workspace: ${projectIdOrPath}`);
+  }
+
+  async function executePhoneCommand(device, payload) {
+    const mode = payload.mode || (payload.conversationId ? 'continue' : 'new');
+    const prompt = String(payload.prompt || '').trim();
+    const model = payload.model || config.defaultModel;
+    const projectId = payload.projectId;
+    const title = payload.title;
+
+    if (!prompt) throw new Error('Command prompt cannot be empty.');
+
+    // Support direct workspace shell command if explicitly prefixed with ! and enabled on PC
+    if (mode === 'shell') {
+      if (!config.allowWorkspaceExec) {
+        throw new Error('Remote shell execution is disabled in PC Bridge settings.');
+      }
+      const cwd = resolveWorkspacePath(projectId);
+      const out = await execWorkspaceShellCommand(cwd, prompt);
+      config.appendAudit({
+        action: 'shell_exec',
+        deviceName: device.name,
+        summary: `[${path.basename(cwd)}] ${prompt}`,
+      });
+      return { mode: 'shell', cwd, ...out };
+    }
+
+    if (mode === 'new' || !payload.conversationId) {
+      const created = await antigravity.createConversation({
+        prompt,
+        title,
+        model,
+        projectId,
+        tags: ['remote-mobile'],
+      });
+      const conv = created.conversation || created;
+      config.appendAudit({
+        action: 'new_conversation',
+        deviceName: device.name,
+        summary: `(${model}) ${prompt.slice(0, 100)}`,
+        conversationId: conv.id,
+      });
+      broadcastJson({ type: 'command_accepted', mode: 'new', conversation: conv });
+      return { mode: 'new', conversation: conv };
+    }
+
+    if (!isValidConversationId(payload.conversationId)) {
+      throw new Error('Invalid conversationId.');
+    }
+
+    const result = await antigravity.sendMessageToConversation(payload.conversationId, prompt, {
+      model: payload.model || undefined,
+      projectId,
+      asUser: true,
+    });
+    config.appendAudit({
+      action: result?.queued ? 'queued_message' : 'send_message',
+      deviceName: device.name,
+      summary: `[${payload.conversationId.slice(0, 8)}] ${prompt.slice(0, 100)}`,
+      conversationId: payload.conversationId,
+    });
+    broadcastJson({
+      type: 'command_accepted',
+      mode: 'continue',
+      conversationId: payload.conversationId,
+      queued: Boolean(result?.queued),
+    });
+    return { mode: 'continue', conversationId: payload.conversationId, result };
+  }
+
+  async function pollUpdatesForClients() {
+    if (wsClients.size === 0) return;
+    try {
+      const convs = await buildConversationsList(false);
+      const prevMap = new Map(lastConversationsSnapshot.map((c) => [c.id, c]));
+      let listChanged = convs.length !== lastConversationsSnapshot.length;
+
+      for (const conv of convs) {
+        const prev = prevMap.get(conv.id);
+        if (!prev || prev.runState !== conv.runState || prev.updateTime !== conv.updateTime || prev.title !== conv.title) {
+          listChanged = true;
+        }
+        if (prev && prev.runState === 'RUN_STATE_RUNNING' && conv.runState === 'RUN_STATE_IDLE') {
+          broadcastJson({
+            type: 'agent_finished',
+            conversationId: conv.id,
+            title: conv.title,
+            runState: conv.runState,
+          });
+          antigravity.processQueueIfIdle(conv.id, conv.runState).catch(() => {});
+        }
+      }
+      if (listChanged) {
+        lastConversationsSnapshot = convs;
+        broadcastJson({ type: 'conversations_list', conversations: convs });
+      }
+
+      // Stream live transcript deltas for watched conversations
+      const subscribedIds = new Set();
+      for (const c of wsClients) {
+        if (c.meta.watchedConvId) subscribedIds.add(c.meta.watchedConvId);
+      }
+      for (const convId of subscribedIds) {
+        const tl = transcripts.readTimeline(convId);
+        const convMeta = convs.find((x) => x.id === convId);
+        const prevState = watchedConversations.get(convId);
+        const nextKey = `${tl.rawCount}|${tl.updatedAt || ''}|${convMeta?.runState || ''}`;
+        if (!prevState || prevState.key !== nextKey) {
+          watchedConversations.set(convId, { key: nextKey });
+          for (const client of wsClients) {
+            if (client.meta.watchedConvId === convId) {
+              client.sendJson({
+                type: 'transcript_update',
+                conversationId: convId,
+                runState: convMeta?.runState || 'RUN_STATE_IDLE',
+                timeline: tl.timeline,
+                latestUsage: tl.latestUsage,
+                artifacts: transcripts.listArtifacts(convId),
+                queued: antigravity.getQueueFor(convId),
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Transient polling errors are non-fatal
+    }
+  }
+
+  function extractBearerToken(req, url) {
+    const auth = req.headers.authorization || '';
+    if (auth.toLowerCase().startsWith('bearer ')) {
+      return auth.slice(7).trim();
+    }
+    return url.searchParams.get('token') || '';
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const hostHeader = req.headers.host || '127.0.0.1';
+    const url = new URL(req.url || '/', `http://${hostHeader}`);
+    const pathname = url.pathname;
+    const method = (req.method || 'GET').toUpperCase();
+
+    try {
+      // Public health probe (no secrets)
+      if (method === 'GET' && pathname === '/api/health') {
+        return sendJson(res, 200, {
+          ok: true,
+          service: 'antigravity-remote',
+          version: '1.0.0',
+          deviceName: config.deviceName,
+          sidecarConnected: antigravity.isConnected,
+          sidecarMode: antigravity.isSidecarEnvironment,
+          authRequired: true,
+        });
+      }
+
+      // Pairing endpoint (PIN or QR secret -> Device Bearer Token)
+      if (method === 'POST' && pathname === '/api/pair') {
+        const body = await readJsonBody(req);
+        const ip = req.socket?.remoteAddress || 'unknown';
+        const result = config.verifyPairingAttempt(ip, body);
+        if (!result.ok) {
+          return sendJson(res, result.status || 401, { error: result.error });
+        }
+        config.appendAudit({
+          action: 'device_paired',
+          deviceName: result.device.name,
+          summary: `${result.device.platform} from ${ip}`,
+        });
+        return sendJson(res, 200, {
+          token: result.token,
+          device: result.device,
+          host: {
+            deviceName: config.deviceName,
+            port: config.port,
+            sidecarConnected: antigravity.isConnected,
+            models: AVAILABLE_MODELS,
+            settings: config.publicSettings(),
+          },
+        });
+      }
+
+      // Loopback-only admin dashboard and admin APIs
+      if (pathname === '/' || pathname === '/dashboard' || pathname === '/preload.js' || pathname.startsWith('/_admin/')) {
+        if (!isLoopbackRemote(req)) {
+          return sendJson(res, 403, { error: 'Admin dashboard is restricted to localhost.' });
+        }
+        if (pathname === '/preload.js') {
+          res.writeHead(200, { 'Content-Type': 'application/javascript' });
+          return res.end('// standalone loopback mode');
+        }
+        if (method === 'GET' && (pathname === '/' || pathname === '/dashboard')) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          return res.end(DASHBOARD_HTML);
+        }
+        if (method === 'GET' && pathname === '/_admin/state') {
+          return sendJson(res, 200, await buildAdminState());
+        }
+        if (method === 'POST' && pathname === '/_admin/rotate-pin') {
+          config.rotatePairingCredentials();
+          return sendJson(res, 200, await buildAdminState());
+        }
+        if (method === 'POST' && pathname === '/_admin/settings') {
+          const body = await readJsonBody(req);
+          const updated = config.updateSettings(body);
+          screenManager.setEnabled(updated.allowScreenWatch);
+          return sendJson(res, 200, { settings: updated });
+        }
+        if (method === 'POST' && pathname === '/_admin/revoke') {
+          const body = await readJsonBody(req);
+          const revoked = config.revokeDevice(body.deviceId);
+          return sendJson(res, 200, { revoked });
+        }
+        if (method === 'POST' && pathname === '/_admin/adb-reverse') {
+          const result = await enableAdbReverse(config.port);
+          return sendJson(res, 200, result);
+        }
+      }
+
+      // Everything under /api/* beyond /health and /pair requires paired device Bearer token
+      if (pathname.startsWith('/api/')) {
+        const token = extractBearerToken(req, url);
+        const device = config.authenticateToken(token);
+        if (!device) {
+          return sendJson(res, 401, { error: 'Unauthorized. Please pair your device first.' });
+        }
+
+        if (method === 'GET' && pathname === '/api/bootstrap') {
+          const [conversations, telemetry] = await Promise.all([
+            buildConversationsList(false),
+            getSystemTelemetry(),
+          ]);
+          return sendJson(res, 200, {
+            device,
+            antigravity: antigravity.statusSummary,
+            settings: config.publicSettings(),
+            models: AVAILABLE_MODELS,
+            projects: antigravity.listProjects(config.extraWorkspaces),
+            conversations,
+            telemetry,
+            screenConfig: screenManager.currentConfig,
+          });
+        }
+
+        if (method === 'GET' && pathname === '/api/conversations') {
+          const includeArchived = url.searchParams.get('includeArchived') === 'true';
+          const conversations = await buildConversationsList(includeArchived);
+          return sendJson(res, 200, { conversations });
+        }
+
+        if (method === 'POST' && pathname === '/api/commands') {
+          const body = await readJsonBody(req);
+          const out = await executePhoneCommand(device, body);
+          return sendJson(res, 200, out);
+        }
+
+        const convMatch = pathname.match(/^\/api\/conversations\/([0-9a-f-]{8,})(?:\/(.*))?$/i);
+        if (convMatch) {
+          const convId = convMatch[1];
+          const sub = convMatch[2] || '';
+          if (!isValidConversationId(convId)) {
+            return sendJson(res, 400, { error: 'Invalid conversation ID' });
+          }
+
+          if (method === 'GET' && sub === '') {
+            const tl = transcripts.readTimeline(convId);
+            let meta = null;
+            if (antigravity.isConnected) {
+              meta = await antigravity.getConversation(convId).catch(() => null);
+            }
+            return sendJson(res, 200, {
+              conversation: meta,
+              timeline: tl.timeline,
+              latestUsage: tl.latestUsage,
+              updatedAt: tl.updatedAt,
+              artifacts: transcripts.listArtifacts(convId),
+              queued: antigravity.getQueueFor(convId),
+            });
+          }
+
+          if (method === 'POST' && sub === 'messages') {
+            const body = await readJsonBody(req);
+            const out = await executePhoneCommand(device, { ...body, mode: 'continue', conversationId: convId });
+            return sendJson(res, 200, out);
+          }
+
+          if (method === 'PATCH' && sub === '') {
+            const body = await readJsonBody(req);
+            const updated = await antigravity.updateConversation(convId, body.annotations || body);
+            return sendJson(res, 200, { conversation: updated });
+          }
+
+          if (method === 'DELETE' && sub === '') {
+            await antigravity.deleteConversation(convId);
+            return sendJson(res, 200, { deleted: true });
+          }
+
+          if (method === 'GET' && sub === 'artifact') {
+            const rel = url.searchParams.get('path') || '';
+            const art = transcripts.readArtifact(convId, rel);
+            if (!art) return sendJson(res, 404, { error: 'Artifact not found' });
+            if (art.isImage) {
+              res.writeHead(200, { 'Content-Type': MIME[art.ext] || 'application/octet-stream' });
+              return res.end(art.content);
+            }
+            return sendJson(res, 200, { path: rel, content: art.content });
+          }
+        }
+
+        if (method === 'GET' && pathname === '/api/projects') {
+          if (typeof antigravity.refreshDesktopWorkspacesFromStateDb === 'function') {
+            await antigravity.refreshDesktopWorkspacesFromStateDb();
+          }
+          return sendJson(res, 200, {
+            projects: antigravity.listProjects(config.extraWorkspaces),
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/projects') {
+          const body = await readJsonBody(req);
+          config.addExtraWorkspace(body.path);
+          return sendJson(res, 200, {
+            projects: antigravity.listProjects(config.extraWorkspaces),
+          });
+        }
+
+        if (method === 'GET' && pathname === '/api/workspace/git') {
+          const projectId = url.searchParams.get('projectId') || '';
+          const wsPath = resolveWorkspacePath(projectId);
+          const git = await inspectGitWorkspace(wsPath);
+          return sendJson(res, 200, { workspacePath: wsPath, ...git });
+        }
+
+        if (method === 'GET' && pathname === '/api/workspace/diff') {
+          const projectId = url.searchParams.get('projectId') || '';
+          const filePath = url.searchParams.get('file') || '';
+          const wsPath = resolveWorkspacePath(projectId);
+          const diff = await getGitDiff(wsPath, filePath);
+          return sendJson(res, 200, { workspacePath: wsPath, diff });
+        }
+
+        if (method === 'GET' && pathname === '/api/workspace/files') {
+          const projectId = url.searchParams.get('projectId') || '';
+          const relPath = url.searchParams.get('path') || '';
+          const wsPath = resolveWorkspacePath(projectId);
+          const entries = listWorkspaceDirectory(wsPath, relPath);
+          return sendJson(res, 200, { workspacePath: wsPath, entries });
+        }
+
+        if (method === 'GET' && pathname === '/api/workspace/file') {
+          const projectId = url.searchParams.get('projectId') || '';
+          const relPath = url.searchParams.get('path') || '';
+          const wsPath = resolveWorkspacePath(projectId);
+          const fileData = readWorkspaceFile(wsPath, relPath);
+          return sendJson(res, 200, fileData);
+        }
+
+        if (method === 'POST' && pathname === '/api/screen/config') {
+          const body = await readJsonBody(req);
+          const updated = screenManager.updateConfig(body);
+          return sendJson(res, 200, { screenConfig: updated });
+        }
+
+        if (method === 'GET' && pathname === '/api/telemetry') {
+          return sendJson(res, 200, {
+            telemetry: await getSystemTelemetry(),
+            antigravity: antigravity.statusSummary,
+            hosts: getLanAddresses().map((x) => x.address),
+          });
+        }
+
+        if (method === 'GET' && pathname === '/api/audit') {
+          return sendJson(res, 200, { audit: config.readRecentAudit(60) });
+        }
+      }
+
+      return sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      return sendJson(res, 500, { error: err?.message || 'Internal server error' });
+    }
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    if (url.pathname !== '/ws') {
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : (url.searchParams.get('token') || '');
+    const device = config.authenticateToken(token);
+    if (!device) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const client = acceptWebSocketUpgrade(req, socket, head, {
+      device,
+      watchedConvId: null,
+      watchingScreen: false,
+    });
+    if (!client) return;
+
+    wsClients.add(client);
+    client.sendJson({
+      type: 'welcome',
+      device,
+      antigravity: antigravity.statusSummary,
+      settings: config.publicSettings(),
+      screenConfig: screenManager.currentConfig,
+    });
+
+    client.on('json', async (msg) => {
+      try {
+        if (msg.type === 'ping') {
+          client.sendJson({ type: 'pong', ts: Date.now() });
+          return;
+        }
+        if (msg.type === 'watch_conversation') {
+          const convId = msg.conversationId || null;
+          client.meta.watchedConvId = isValidConversationId(convId) ? convId : null;
+          if (client.meta.watchedConvId) {
+            const tl = transcripts.readTimeline(client.meta.watchedConvId);
+            let meta = null;
+            if (antigravity.isConnected) {
+              meta = await antigravity.getConversation(client.meta.watchedConvId).catch(() => null);
+            }
+            client.sendJson({
+              type: 'transcript_update',
+              conversationId: client.meta.watchedConvId,
+              runState: meta?.state?.runState || 'RUN_STATE_IDLE',
+              timeline: tl.timeline,
+              latestUsage: tl.latestUsage,
+              artifacts: transcripts.listArtifacts(client.meta.watchedConvId),
+              queued: antigravity.getQueueFor(client.meta.watchedConvId),
+            });
+          }
+          return;
+        }
+        if (msg.type === 'screen_subscribe') {
+          const enabled = Boolean(msg.enabled);
+          client.meta.watchingScreen = enabled;
+          if (enabled && config.allowScreenWatch) {
+            if (msg.config) screenManager.updateConfig(msg.config);
+            screenManager.addSubscriber(client);
+          } else {
+            screenManager.removeSubscriber(client);
+          }
+          client.sendJson({
+            type: 'screen_status',
+            enabled: enabled && config.allowScreenWatch,
+            allowed: config.allowScreenWatch,
+            config: screenManager.currentConfig,
+          });
+          return;
+        }
+        if (msg.type === 'screen_config') {
+          const updated = screenManager.updateConfig(msg.config || msg);
+          client.sendJson({ type: 'screen_status', enabled: client.meta.watchingScreen, config: updated });
+          return;
+        }
+        if (msg.type === 'command') {
+          const out = await executePhoneCommand(device, msg);
+          client.sendJson({ type: 'command_result', requestId: msg.requestId || null, ok: true, ...out });
+          await pollUpdatesForClients();
+          return;
+        }
+      } catch (err) {
+        client.sendJson({
+          type: 'command_result',
+          requestId: msg?.requestId || null,
+          ok: false,
+          error: err?.message || String(err),
+        });
+      }
+    });
+
+    client.on('close', () => {
+      wsClients.delete(client);
+      screenManager.removeSubscriber(client);
+    });
+  });
+
+  // Optional official Antigravity Sidecar Aux Pane server
+  let sidecarApp = null;
+  if (!options.disableSidecar && process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+    const sdk = await tryLoadSidecarSdk();
+    if (sdk?.SidecarApp) {
+      sidecarApp = new sdk.SidecarApp();
+      sidecarApp.page('/', () => DASHBOARD_HTML);
+      sidecarApp.api('/_admin/state', () => buildAdminState(), 'GET');
+      sidecarApp.api('/_admin/rotate-pin', () => {
+        config.rotatePairingCredentials();
+        return buildAdminState();
+      }, 'POST');
+      sidecarApp.api('/_admin/settings', (body) => {
+        const updated = config.updateSettings(body || {});
+        screenManager.setEnabled(updated.allowScreenWatch);
+        return { settings: updated };
+      }, 'POST');
+      sidecarApp.api('/_admin/revoke', (body) => ({
+        revoked: config.revokeDevice(body?.deviceId),
+      }), 'POST');
+      sidecarApp.api('/_admin/adb-reverse', () => enableAdbReverse(config.port), 'POST');
+    }
+  }
+
+  return {
+    config,
+    antigravity,
+    transcripts,
+    screenManager,
+    async start() {
+      const listenPort = options.port ?? config.port;
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(listenPort, options.host || '0.0.0.0', () => {
+          server.removeListener('error', reject);
+          resolve();
+        });
+      });
+      if (!options.disableDiscovery) {
+        discovery.start();
+      }
+      if (sidecarApp) {
+        await sidecarApp.run();
+      }
+      convPollTimer = setInterval(() => {
+        pollUpdatesForClients();
+      }, options.pollIntervalMs || 1200);
+      return {
+        port: server.address().port,
+        sidecarActive: Boolean(sidecarApp),
+      };
+    },
+    async stop() {
+      if (convPollTimer) {
+        clearInterval(convPollTimer);
+        convPollTimer = null;
+      }
+      discovery.stop();
+      screenManager.stop();
+      for (const c of wsClients) c.close(1001, 'Server shutting down');
+      wsClients.clear();
+      if (sidecarApp) await sidecarApp.close();
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntrypoint) {
+  const runtime = await createBridgeRuntime();
+  const started = await runtime.start();
+  const ips = getLanAddresses().map((x) => `${x.address}:${started.port}`);
+  console.log(`[antigravity-remote] Bridge listening on 0.0.0.0:${started.port}`);
+  console.log(`[antigravity-remote] LAN URLs: ${ips.join(', ') || '127.0.0.1:' + started.port}`);
+  console.log(`[antigravity-remote] Pairing PIN: ${runtime.config.pairingPin}`);
+  console.log(`[antigravity-remote] Sidecar Mode: ${runtime.antigravity.isSidecarEnvironment} | LS Connected: ${runtime.antigravity.isConnected}`);
+
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, async () => {
+      await runtime.stop();
+      process.exit(0);
+    });
+  }
+}

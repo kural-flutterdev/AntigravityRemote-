@@ -1,0 +1,12 @@
+{
+  "name": "antigravity-remote",
+  "displayName": "Antigravity Remote",
+  "description": "Mobile remote control & live telemetry bridge for watching and commanding Antigravity from your phone.",
+  "logo": "assets/logo.svg",
+  "version": "1.0.0",
+  "suggestedPrompts": [
+    "Show my Antigravity Remote pairing QR code",
+    "Check connected mobile remote devices",
+    "Enable USB ADB reverse bridge for Antigravity Remote"
+  ]
+}

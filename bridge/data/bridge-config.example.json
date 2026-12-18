@@ -1,0 +1,10 @@
+{
+  "port": 8787,
+  "discoveryPort": 8788,
+  "deviceName": "My-Workstation",
+  "allowScreenWatch": true,
+  "allowWorkspaceExec": false,
+  "defaultModel": "flash",
+  "devices": [],
+  "extraWorkspaces": []
+}

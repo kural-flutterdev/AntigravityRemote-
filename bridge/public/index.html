@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antigravity Remote Bridge</title>
+  <script src="/preload.js"></script>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --card: #131b2e;
+      --border: #24304d;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(34, 197, 94, 0.16);
+      color: var(--ok);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+    }
+    .badge.warn {
+      background: rgba(245, 158, 11, 0.16);
+      color: var(--warn);
+      border-color: rgba(245, 158, 11, 0.4);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .qr-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 10px;
+      background: #0f172a;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .qr-box {
+      background: #fff;
+      padding: 8px;
+      border-radius: 10px;
+      line-height: 0;
+    }
+    .pin {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: 0.18em;
+      color: var(--accent);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .kv { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px dashed rgba(148,163,184,0.16); }
+    .kv:last-child { border-bottom: none; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: #cbd5e1; word-break: break-all; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    button {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); color: #fff; }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    .list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px;
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 6px;
+    }
+    label.toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 0;
+      cursor: pointer;
+    }
+    .audit {
+      max-height: 220px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .toast { margin-top: 8px; font-size: 12px; color: var(--accent); min-height: 16px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">
+      <span>Antigravity Remote Host</span>
+      <span id="sidecarBadge" class="badge">Connecting...</span>
+    </div>
+    <button onclick="refreshAll()">Refresh</button>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Phone Pairing (QR or PIN)</h2>
+      <div class="qr-wrap">
+        <div id="qrBox" class="qr-box">Loading QR...</div>
+        <div>Pairing PIN</div>
+        <div id="pinText" class="pin">------</div>
+        <div class="row">
+          <button class="primary" onclick="rotatePin()">Rotate PIN &amp; QR</button>
+          <button onclick="enableAdbReverse()">USB ADB Bridge</button>
+        </div>
+      </div>
+      <div id="hostInfo" style="margin-top:10px;"></div>
+      <div id="toast" class="toast"></div>
+    </div>
+
+    <div class="card">
+      <h2>Bridge Settings &amp; Security</h2>
+      <label class="toggle">
+        <span>Allow Live Screen Watch on Phone</span>
+        <input type="checkbox" id="toggleScreen" onchange="saveToggles()" />
+      </label>
+      <label class="toggle">
+        <span>Allow Remote Workspace Shell (!cmd)</span>
+        <input type="checkbox" id="toggleExec" onchange="saveToggles()" />
+      </label>
+      <div id="telemetryBox" style="margin-top:8px;"></div>
+
+      <h2 style="margin-top:16px;">Paired Phones (<span id="devCount">0</span>)</h2>
+      <div id="devicesList"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:12px;">
+    <h2>Live Mobile Command Audit</h2>
+    <div id="auditList" class="audit"></div>
+  </div>
+
+  <script>
+    const apiFetch = (url, opts = {}) => {
+      if (window.sidecar && typeof window.sidecar.fetch === 'function') {
+        return window.sidecar.fetch(url, opts);
+      }
+      return fetch(url, {
+        ...opts,
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) }
+      });
+    };
+
+    function setToast(msg) {
+      document.getElementById('toast').textContent = msg || '';
+      if (msg) setTimeout(() => { document.getElementById('toast').textContent = ''; }, 4000);
+    }
+
+    async function refreshAll() {
+      const res = await apiFetch('/_admin/state');
+      if (!res.ok) return;
+      const data = await res.json();
+
+      const badge = document.getElementById('sidecarBadge');
+      if (data.antigravity.connected) {
+        badge.textContent = data.antigravity.sidecarMode ? 'Sidecar Active' : 'LS Connected';
+        badge.className = 'badge';
+      } else {
+        badge.textContent = 'Standalone Mode';
+        badge.className = 'badge warn';
+      }
+
+      document.getElementById('pinText').textContent = data.pairing.pin;
+      document.getElementById('qrBox').innerHTML = data.pairing.qrSvg;
+
+      const hostsHtml = (data.pairing.hosts || []).map(ip =>
+        `<div class="kv"><span>Wi-Fi Endpoint</span><span class="mono">${ip}:${data.settings.port}</span></div>`
+      ).join('') + `<div class="kv"><span>Live WS Clients</span><span class="mono">${data.wsClients}</span></div>`;
+      document.getElementById('hostInfo').innerHTML = hostsHtml;
+
+      document.getElementById('toggleScreen').checked = Boolean(data.settings.allowScreenWatch);
+      document.getElementById('toggleExec').checked = Boolean(data.settings.allowWorkspaceExec);
+
+      const t = data.telemetry || {};
+      document.getElementById('telemetryBox').innerHTML = `
+        <div class="kv"><span>Host</span><span class="mono">${t.hostname || '-'}</span></div>
+        <div class="kv"><span>Memory</span><span class="mono">${t.memoryUsedMb || 0} / ${t.memoryTotalMb || 0} MB (${t.memoryPercent || 0}%)</span></div>
+        <div class="kv"><span>USB ADB Devices</span><span class="mono">${(t.adbDevices || []).length}</span></div>
+      `;
+
+      const devs = data.devices || [];
+      document.getElementById('devCount').textContent = String(devs.length);
+      document.getElementById('devicesList').innerHTML = devs.length
+        ? devs.map(d => `
+          <div class="list-item">
+            <div>
+              <div><strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.platform)})</div>
+              <div class="mono">Last seen: ${escapeHtml(d.lastSeenAt || d.createdAt)}</div>
+            </div>
+            <button class="danger" onclick="revokeDevice('${escapeHtml(d.id)}')">Revoke</button>
+          </div>
+        `).join('')
+        : '<div class="mono">No paired phones yet. Scan QR or enter PIN in the Flutter app.</div>';
+
+      const audits = data.audit || [];
+      document.getElementById('auditList').innerHTML = audits.length
+        ? audits.map(a => `
+          <div class="list-item">
+            <div>
+              <div><strong>${escapeHtml(a.action)}</strong> &middot; ${escapeHtml(a.deviceName || 'Device')}</div>
+              <div class="mono">${escapeHtml(a.summary || '')}</div>
+            </div>
+            <div class="mono">${escapeHtml((a.ts || '').replace('T', ' ').slice(0, 19))}</div>
+          </div>
+        `).join('')
+        : '<div class="mono">No remote commands received yet.</div>';
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    }
+
+    async function rotatePin() {
+      const res = await apiFetch('/_admin/rotate-pin', { method: 'POST', body: '{}' });
+      if (res.ok) {
+        setToast('New pairing PIN & QR generated.');
+        refreshAll();
+      }
+    }
+
+    async function saveToggles() {
+      const res = await apiFetch('/_admin/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          allowScreenWatch: document.getElementById('toggleScreen').checked,
+          allowWorkspaceExec: document.getElementById('toggleExec').checked,
+        })
+      });
+      if (res.ok) setToast('Settings saved.');
+    }
+
+    async function revokeDevice(id) {
+      const res = await apiFetch('/_admin/revoke', {
+        method: 'POST',
+        body: JSON.stringify({ deviceId: id })
+      });
+      if (res.ok) {
+        setToast('Device revoked.');
+        refreshAll();
+      }
+    }
+
+    async function enableAdbReverse() {
+      const res = await apiFetch('/_admin/adb-reverse', { method: 'POST', body: '{}' });
+      const data = await res.json();
+      setToast(res.ok ? `USB ADB reverse active: ${data.output}` : `ADB error: ${data.error}`);
+      refreshAll();
+    }
+
+    refreshAll();
+    setInterval(refreshAll, 3500);
+  </script>
+</body>
+</html>

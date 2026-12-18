@@ -1,0 +1,50 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Build outputs & releases
+dist/
+*.apk
+*.aab
+*.ipa
+*.log
+
+# Bridge runtime data (personal device tokens, project map, audit logs)
+bridge/data/*
+!bridge/data/.gitkeep
+!bridge/data/bridge-config.example.json
+bridge/node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Flutter / Dart / Android / Desktop caches
+mobile_app/.dart_tool/
+mobile_app/.flutter-plugins-dependencies
+mobile_app/.pub-cache/
+mobile_app/.pub/
+mobile_app/build/
+mobile_app/coverage/
+mobile_app/android/.gradle/
+mobile_app/android/.kotlin/
+mobile_app/android/local.properties
+mobile_app/android/app/debug/
+mobile_app/android/app/profile/
+mobile_app/android/app/release/
+mobile_app/windows/flutter/ephemeral/
+mobile_app/linux/flutter/ephemeral/
+mobile_app/macos/Flutter/ephemeral/
