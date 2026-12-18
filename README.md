@@ -10,7 +10,13 @@
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)](bridge/package.json)
 [![Flutter](https://img.shields.io/badge/Flutter-3.44%2B-02569B?logo=flutter&logoColor=white)](mobile_app/pubspec.yaml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](bridge/requirements.txt)
-[![CI](https://github.com/kural-flutterdev/AntigravityRemote-/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![CI](https://github.com/kural-flutterdev/AntigravityRemote-/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kural-flutterdev/AntigravityRemote-/actions/workflows/ci.yml)
+
+<br/>
+
+[![Download Android APK](https://img.shields.io/badge/Download_APK-Latest_Android_Release-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/kural-flutterdev/AntigravityRemote-/raw/main/releases/AntigravityRemote.apk)
+
+<sub>On your phone? Tap the button above (or [`releases/AntigravityRemote.apk`](releases/AntigravityRemote.apk)) to download the APK directly.</sub>
 
 [Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Easy Connect](#easy-connect-one-click-launcher) · [Security](#security-model) · [Development & Tests](#development--tests)
 
@@ -124,7 +130,13 @@ Double-click **Antigravity Remote** on your Desktop (or run `scripts\easy-connec
 
 *(Windows Wi-Fi Firewall Note: If your phone cannot reach the PC over Wi-Fi, run PowerShell as Administrator and execute `.\scripts\allow-firewall.ps1` to allow TCP `8787` and UDP `8788` on Private networks.)*
 
-### 5. Build & Install the Mobile App
+### 5. Install the Mobile App
+
+**Option A — Direct Download on Your Phone (Fastest):**
+1. Open this repository on your phone and tap **[Download Android APK](https://github.com/kural-flutterdev/AntigravityRemote-/raw/main/releases/AntigravityRemote.apk)** (stored in [`releases/AntigravityRemote.apk`](releases/AntigravityRemote.apk)).
+2. Open the downloaded `.apk` on Android and allow **Install unknown apps** if prompted.
+
+**Option B — Build from Source:**
 
 ```bash
 cd mobile_app
@@ -133,7 +145,7 @@ flutter build apk --release
 adb install -r build/app/outputs/flutter-apk/app-release.apk
 ```
 
-On Windows, you can also run `scripts\build-apk.bat` to build and copy the APK to `dist\AntigravityRemote.apk`.
+On Windows, you can also run `scripts\build-apk.bat` to build and update `releases\AntigravityRemote.apk`.
 
 ### 6. Pair & Command
 
@@ -170,6 +182,8 @@ AntigravityRemote/
 │   └── test/widget_test.dart   # Flutter unit & widget test suite
 ├── sidecar-plugin/             # Antigravity Desktop Sidecar plugin manifest & template
 ├── scripts/                    # Easy Connect launchers, shortcut, firewall & APK scripts
+├── releases/                   # Prebuilt latest Android APK for 1-tap phone download
+│   └── AntigravityRemote.apk
 ├── docs/ARCHITECTURE.md        # Protocol & component technical reference
 ├── CONTRIBUTING.md
 ├── SECURITY.md

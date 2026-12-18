@@ -15,10 +15,10 @@ if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%
 call flutter build apk --release
 if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%
 
-if not exist "%REPO_ROOT%\dist" mkdir "%REPO_ROOT%\dist"
-copy /Y "%REPO_ROOT%\mobile_app\build\app\outputs\flutter-apk\app-release.apk" "%REPO_ROOT%\dist\AntigravityRemote.apk" >nul
+if not exist "%REPO_ROOT%\releases" mkdir "%REPO_ROOT%\releases"
+copy /Y "%REPO_ROOT%\mobile_app\build\app\outputs\flutter-apk\app-release.apk" "%REPO_ROOT%\releases\AntigravityRemote.apk" >nul
 if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%
 
 echo.
-echo Built "%REPO_ROOT%\dist\AntigravityRemote.apk"
-echo Install via USB: adb install -r "%REPO_ROOT%\dist\AntigravityRemote.apk"
+echo Built "%REPO_ROOT%\releases\AntigravityRemote.apk"
+echo Install via USB: adb install -r "%REPO_ROOT%\releases\AntigravityRemote.apk"

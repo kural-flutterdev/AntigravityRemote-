@@ -18,6 +18,7 @@ desktop.ini
 # Build outputs & releases
 dist/
 *.apk
+!releases/AntigravityRemote.apk
 *.aab
 *.ipa
 *.log
