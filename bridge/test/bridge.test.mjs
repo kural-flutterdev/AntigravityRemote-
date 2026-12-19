@@ -7,6 +7,7 @@ import test from 'node:test';
 import { AVAILABLE_MODELS, normalizeModelId } from '../antigravity_client.mjs';
 import { ConfigStore } from '../config.mjs';
 import { generateQrMatrix, generateQrSvg } from '../qr_svg.mjs';
+import { resolvePythonCommand } from '../screen_manager.mjs';
 import { createBridgeRuntime } from '../server.mjs';
 import { TranscriptStore, extractUserRequestText, parseTranscriptLines } from '../transcript_watcher.mjs';
 
@@ -428,6 +429,8 @@ test('Bridge HTTP + WebSocket pairing, auth, and command dispatch flow', async (
     host: '127.0.0.1',
     disableDiscovery: true,
     disableSidecar: true,
+    disableSetupChecks: true,
+    webAppDir: null,
     pollIntervalMs: 250,
     appDataDir: tmpApp,
     antigravity: fakeAntigravity,
@@ -530,5 +533,119 @@ test('Bridge HTTP + WebSocket pairing, auth, and command dispatch flow', async (
     if (pairedDeviceId) config.revokeDevice(pairedDeviceId);
     await runtime.stop();
     fs.rmSync(tmpApp, { recursive: true, force: true });
+  }
+});
+
+test('resolvePythonCommand prefers ANTIGRAVITY_REMOTE_PYTHON, then local .venv, then PATH default', () => {
+  const tmpBridge = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-venv-test-'));
+  try {
+    const winPy = path.join(tmpBridge, '.venv', 'Scripts', 'python.exe');
+    fs.mkdirSync(path.dirname(winPy), { recursive: true });
+    fs.writeFileSync(winPy, '', 'utf-8');
+
+    assert.equal(
+      resolvePythonCommand({ bridgeDir: tmpBridge, platform: 'win32', env: { ANTIGRAVITY_REMOTE_PYTHON: 'C:/custom/python.exe' } }),
+      'C:/custom/python.exe'
+    );
+    assert.equal(
+      resolvePythonCommand({ bridgeDir: tmpBridge, platform: 'win32', env: {} }),
+      winPy
+    );
+    assert.equal(
+      resolvePythonCommand({ bridgeDir: path.join(tmpBridge, 'missing'), platform: 'linux', env: {} }),
+      'python3'
+    );
+  } finally {
+    fs.rmSync(tmpBridge, { recursive: true, force: true });
+  }
+});
+
+test('Bridge serves /app/ fallback when unbuilt, serves static web app when built, and blocks traversal', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-web-test-'));
+  const webDir = path.join(tmpDir, 'web');
+  const fakeAg = {
+    isConnected: false,
+    isSidecarEnvironment: false,
+    statusSummary: { connected: false, sidecarMode: false, hasAgentApiExe: false },
+    listProjects() { return []; },
+    getQueueFor() { return []; },
+    async processQueueIfIdle() { return null; },
+  };
+
+  // 1. Unbuilt fallback returns HTML with APK link
+  const rtFallback = await createBridgeRuntime({
+    port: 0,
+    host: '127.0.0.1',
+    disableDiscovery: true,
+    disableSidecar: true,
+    disableSetupChecks: true,
+    webAppDir: null,
+    appDataDir: tmpDir,
+    antigravity: fakeAg,
+    config: new ConfigStore(path.join(tmpDir, 'cfg1')),
+  });
+  const s1 = await rtFallback.start();
+  try {
+    const redir = await fetch(`http://127.0.0.1:${s1.port}/app`, { redirect: 'manual' });
+    assert.equal(redir.status, 302);
+    assert.equal(redir.headers.get('location'), '/app/');
+
+    const fallbackHtml = await fetch(`http://127.0.0.1:${s1.port}/app/`).then((r) => r.text());
+    assert.ok(fallbackHtml.includes('Download Android APK'));
+
+    const state = await fetch(`http://127.0.0.1:${s1.port}/_admin/state`).then((r) => r.json());
+    assert.equal(state.appLinks.webAppBuilt, false);
+    assert.equal(state.setup.webApp.built, false);
+    assert.ok(decodeQrSvgStrict(state.appLinks.apkQrSvg).includes('AntigravityRemote.apk'));
+    assert.ok(decodeQrSvgStrict(state.appLinks.webAppQrSvg).endsWith('/app/'));
+  } finally {
+    await rtFallback.stop();
+  }
+
+  // 2. Built web app serves index.html, SPA fallback, JS asset, and rejects path traversal
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.writeFileSync(path.join(webDir, 'index.html'), '<html><body>WEB_OK</body></html>', 'utf-8');
+  fs.writeFileSync(path.join(webDir, 'app.js'), 'console.log("ok");', 'utf-8');
+  fs.writeFileSync(path.join(tmpDir, 'secret.txt'), 'TOP_SECRET', 'utf-8');
+
+  const rtBuilt = await createBridgeRuntime({
+    port: 0,
+    host: '127.0.0.1',
+    disableDiscovery: true,
+    disableSidecar: true,
+    disableSetupChecks: true,
+    webAppDir: webDir,
+    appDataDir: tmpDir,
+    antigravity: fakeAg,
+    config: new ConfigStore(path.join(tmpDir, 'cfg2')),
+  });
+  const s2 = await rtBuilt.start();
+  try {
+    const html = await fetch(`http://127.0.0.1:${s2.port}/app/`).then((r) => r.text());
+    assert.ok(html.includes('WEB_OK'));
+
+    const jsRes = await fetch(`http://127.0.0.1:${s2.port}/app/app.js`);
+    assert.equal(jsRes.status, 200);
+    assert.ok((jsRes.headers.get('content-type') || '').includes('javascript'));
+
+    const spaRes = await fetch(`http://127.0.0.1:${s2.port}/app/sessions/123`);
+    assert.equal(spaRes.status, 200);
+    assert.ok((await spaRes.text()).includes('WEB_OK'));
+
+    const traversal = await fetch(`http://127.0.0.1:${s2.port}/app/%2e%2e/secret.txt`);
+    assert.ok(traversal.status === 403 || traversal.status === 404);
+    assert.ok(!(await traversal.text()).includes('TOP_SECRET'));
+
+    // Raw HTTP request with unnormalized %2e%2e/secret.txt exercises server-side path traversal guard
+    const rawResp = await fetch(`http://127.0.0.1:${s2.port}/app/sub/..%2f..%2fsecret.txt`);
+    assert.ok(rawResp.status === 403 || rawResp.status === 404);
+    assert.ok(!(await rawResp.text()).includes('TOP_SECRET'));
+
+    const state = await fetch(`http://127.0.0.1:${s2.port}/_admin/state`).then((r) => r.json());
+    assert.equal(state.appLinks.webAppBuilt, true);
+    assert.equal(state.setup.webApp.built, true);
+  } finally {
+    await rtBuilt.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

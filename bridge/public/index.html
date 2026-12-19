@@ -9,6 +9,7 @@
     :root {
       --bg: #0b101b;
       --card: #131b2e;
+      --card-subtle: #0f172a;
       --border: #24304d;
       --text: #e2e8f0;
       --muted: #94a3b8;
@@ -33,6 +34,7 @@
       justify-content: space-between;
       gap: 10px;
       margin-bottom: 12px;
+      flex-wrap: wrap;
     }
     .title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
     .badge {
@@ -43,11 +45,17 @@
       background: rgba(34, 197, 94, 0.16);
       color: var(--ok);
       border: 1px solid rgba(34, 197, 94, 0.4);
+      white-space: nowrap;
     }
     .badge.warn {
       background: rgba(245, 158, 11, 0.16);
       color: var(--warn);
       border-color: rgba(245, 158, 11, 0.4);
+    }
+    .badge.muted {
+      background: rgba(148, 163, 184, 0.12);
+      color: var(--muted);
+      border-color: rgba(148, 163, 184, 0.35);
     }
     .grid {
       display: grid;
@@ -62,7 +70,7 @@
     }
     .card h2 {
       margin: 0 0 10px;
-      font-size: 13px;
+      font-size: 12px;
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--muted);
@@ -72,10 +80,11 @@
       flex-direction: column;
       align-items: center;
       gap: 10px;
-      padding: 10px;
-      background: #0f172a;
+      padding: 12px;
+      background: var(--card-subtle);
       border-radius: 10px;
       border: 1px solid var(--border);
+      text-align: center;
     }
     .qr-box {
       background: #fff;
@@ -83,6 +92,7 @@
       border-radius: 10px;
       line-height: 0;
     }
+    .qr-box svg { max-width: 100%; height: auto; display: block; }
     .pin {
       font-size: 28px;
       font-weight: 800;
@@ -90,10 +100,43 @@
       color: var(--accent);
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     }
-    .kv { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px dashed rgba(148,163,184,0.16); }
+    .kv {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 0;
+      border-bottom: 1px dashed rgba(148,163,184,0.16);
+    }
     .kv:last-child { border-bottom: none; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: #cbd5e1; word-break: break-all; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      word-break: break-all;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; justify-content: center; }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 10px;
+      background: var(--card-subtle);
+      padding: 4px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+    }
+    .tabs button {
+      flex: 1;
+      padding: 6px 8px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      border-radius: 6px;
+    }
+    .tabs button.active {
+      background: #1e293b;
+      color: #fff;
+    }
     button {
       background: #1e293b;
       color: var(--text);
@@ -107,6 +150,18 @@
     button:hover { border-color: var(--accent); color: #fff; }
     button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
     button.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    button.tiny { padding: 3px 8px; font-size: 11px; font-weight: 600; }
+    a.link-btn {
+      display: inline-block;
+      padding: 6px 11px;
+      border-radius: 8px;
+      background: #0284c7;
+      border: 1px solid #38bdf8;
+      color: #fff;
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 600;
+    }
     .list-item {
       display: flex;
       align-items: center;
@@ -117,6 +172,40 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       margin-bottom: 6px;
+    }
+    .check-item {
+      padding: 8px 10px;
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 6px;
+    }
+    .check-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .check-tip {
+      margin-top: 5px;
+      font-size: 11.5px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .cmd {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: #0b101b;
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+      color: #cbd5e1;
+      word-break: break-all;
     }
     label.toggle {
       display: flex;
@@ -140,15 +229,15 @@
       <span>Antigravity Remote Host</span>
       <span id="sidecarBadge" class="badge">Connecting...</span>
     </div>
-    <button onclick="refreshAll()">Refresh</button>
+    <button onclick="refreshAll(true)">Refresh</button>
   </div>
 
   <div class="grid">
     <div class="card">
-      <h2>Phone Pairing (QR or PIN)</h2>
+      <h2>Step 2 &middot; Pair Phone (QR or PIN)</h2>
       <div class="qr-wrap">
         <div id="qrBox" class="qr-box">Loading QR...</div>
-        <div>Pairing PIN</div>
+        <div class="muted">Pairing PIN</div>
         <div id="pinText" class="pin">------</div>
         <div class="row">
           <button class="primary" onclick="rotatePin()">Rotate PIN &amp; QR</button>
@@ -158,6 +247,31 @@
       </div>
       <div id="hostInfo" style="margin-top:10px;"></div>
       <div id="toast" class="toast"></div>
+    </div>
+
+    <div class="card">
+      <h2>Step 1 &middot; Get the Phone App</h2>
+      <div class="tabs">
+        <button id="tabApk" class="active" onclick="setAppTab('apk')">Android APK</button>
+        <button id="tabWeb" onclick="setAppTab('web')">Browser (Android / iOS)</button>
+      </div>
+      <div id="appTabApk" class="qr-wrap">
+        <div id="apkQrBox" class="qr-box">Loading QR...</div>
+        <div class="muted">Scan with your phone camera to download the latest APK.</div>
+        <div class="row">
+          <a id="apkDownloadLink" class="link-btn" href="#" target="_blank" rel="noopener">Open APK Link</a>
+          <button onclick="copyText(appLinks.apkDownloadUrl, 'APK link copied.')">Copy Link</button>
+        </div>
+      </div>
+      <div id="appTabWeb" class="qr-wrap" style="display:none;">
+        <div id="webQrBox" class="qr-box">Loading QR...</div>
+        <div id="webStatusLine" class="muted">Zero-install web client (same Wi-Fi required).</div>
+        <div id="webUrlText" class="mono"></div>
+        <div id="webActionRow" class="row"></div>
+      </div>
+
+      <h2 style="margin-top:16px;">Setup Checklist</h2>
+      <div id="checklistBox"><div class="muted">Checking PC environment...</div></div>
     </div>
 
     <div class="card">
@@ -195,15 +309,136 @@
 
     let lastQrPayload = null;
     let lastQrSvg = '';
+    let lastApkQrSvg = '';
+    let lastWebQrSvg = '';
+    let appLinks = { apkDownloadUrl: '', webAppUrl: '', webAppBuilt: false };
+    let activeAppTab = 'apk';
 
     function setToast(msg) {
       document.getElementById('toast').textContent = msg || '';
-      if (msg) setTimeout(() => { document.getElementById('toast').textContent = ''; }, 4000);
+      if (msg) setTimeout(() => {
+        if (document.getElementById('toast').textContent === msg) {
+          document.getElementById('toast').textContent = '';
+        }
+      }, 4500);
     }
 
-    async function refreshAll() {
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    async function copyText(text, successMsg = 'Copied to clipboard.') {
+      if (!text) return;
       try {
-        const res = await apiFetch('/_admin/state');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          setToast(successMsg);
+          return;
+        }
+      } catch (_) {}
+      window.prompt('Copy value:', text);
+    }
+
+    function setAppTab(tab) {
+      activeAppTab = tab === 'web' ? 'web' : 'apk';
+      document.getElementById('tabApk').className = activeAppTab === 'apk' ? 'active' : '';
+      document.getElementById('tabWeb').className = activeAppTab === 'web' ? 'active' : '';
+      document.getElementById('appTabApk').style.display = activeAppTab === 'apk' ? 'flex' : 'none';
+      document.getElementById('appTabWeb').style.display = activeAppTab === 'web' ? 'flex' : 'none';
+    }
+
+    function renderChecklist(setup, settings) {
+      const box = document.getElementById('checklistBox');
+      if (!setup) {
+        box.innerHTML = '<div class="muted">Unavailable.</div>';
+        return;
+      }
+      const items = [];
+
+      // 1. Sidecar / Language Server
+      const agy = setup.sidecar || {};
+      items.push({
+        label: 'Antigravity Sidecar',
+        badge: agy.connected ? (agy.sidecarMode ? 'Active' : 'LS Ready') : 'Standalone',
+        level: agy.connected ? 'ok' : 'warn',
+        tip: agy.connected ? '' : 'Install plugin & restart Antigravity Desktop for live chat control.',
+        cmd: agy.connected ? '' : 'node scripts/install-sidecar-plugin.mjs',
+      });
+
+      // 2. Windows Firewall (when applicable)
+      const fw = setup.firewall || {};
+      if (fw.applicable) {
+        const ok = fw.checked && fw.tcpAllowed && fw.udpAllowed;
+        items.push({
+          label: `Windows Firewall (${settings.port}/${settings.discoveryPort})`,
+          badge: ok ? 'Allowed' : (fw.checked ? 'Missing Rule' : 'Unknown'),
+          level: ok ? 'ok' : 'warn',
+          tip: ok ? '' : 'Run in Administrator PowerShell to allow Wi-Fi discovery & pairing.',
+          cmd: ok ? '' : '.\\scripts\\allow-firewall.ps1',
+        });
+      }
+
+      // 3. Python Screen Streaming
+      const py = setup.python || {};
+      items.push({
+        label: 'Python Screen Watch',
+        badge: py.ready ? (py.inVenv ? 'Ready (venv)' : 'Ready') : (py.available ? 'Missing Deps' : 'Optional'),
+        level: py.ready ? 'ok' : 'muted',
+        tip: py.ready ? '' : 'Run setup to install Pillow/pywin32 into bridge/.venv.',
+        cmd: py.ready ? '' : 'node scripts/setup.mjs',
+      });
+
+      // 4. ADB USB mode
+      const adb = setup.adb || {};
+      items.push({
+        label: 'Android USB (ADB)',
+        badge: adb.available ? `${adb.connectedCount} Connected` : 'Not in PATH',
+        level: adb.available ? (adb.connectedCount > 0 ? 'ok' : 'muted') : 'muted',
+        tip: adb.available && adb.connectedCount === 0
+          ? 'Connect Android with USB Debugging enabled for 1-click USB mode.'
+          : (!adb.available ? 'Optional: install Android Platform-Tools for USB tunneling.' : ''),
+        cmd: '',
+      });
+
+      // 5. Browser Web App
+      const web = setup.webApp || {};
+      items.push({
+        label: 'Mobile Web App (/app/)',
+        badge: web.built ? 'Built' : 'Not Built',
+        level: web.built ? 'ok' : 'muted',
+        tip: web.built ? 'Open on Android or iPhone without installing an APK.' : 'Optional zero-install browser client (requires Flutter).',
+        cmd: web.built ? '' : 'node scripts/setup.mjs --build-web',
+      });
+
+      box.innerHTML = items.map((it) => {
+        const badgeCls = it.level === 'ok' ? 'badge' : (it.level === 'warn' ? 'badge warn' : 'badge muted');
+        const safeCmd = it.cmd ? escapeHtml(it.cmd) : '';
+        const copyBtn = it.cmd
+          ? `<button class="tiny" data-copy="${safeCmd}" onclick="copyText(this.dataset.copy, 'Command copied.')">Copy</button>`
+          : '';
+        return `
+          <div class="check-item">
+            <div class="check-head">
+              <strong>${escapeHtml(it.label)}</strong>
+              <span class="${badgeCls}">${escapeHtml(it.badge)}</span>
+            </div>
+            ${it.tip || it.cmd ? `
+              <div class="check-tip">
+                <span>${escapeHtml(it.tip)}</span>
+                ${it.cmd ? `<span style="display:flex;align-items:center;gap:6px;"><code class="cmd">${safeCmd}</code>${copyBtn}</span>` : ''}
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function refreshAll(forceSetup = false) {
+      try {
+        const url = forceSetup ? '/_admin/state?refresh=1' : '/_admin/state';
+        const res = await apiFetch(url);
         if (!res.ok) {
           setToast(`Bridge status error (${res.status})`);
           return;
@@ -226,47 +461,73 @@
           document.getElementById('qrBox').innerHTML = data.pairing.qrSvg;
         }
 
-      const hostsHtml = (data.pairing.hosts || []).map(ip =>
-        `<div class="kv"><span>Wi-Fi Endpoint</span><span class="mono">${ip}:${data.settings.port}</span></div>`
-      ).join('') + `<div class="kv"><span>Live WS Clients</span><span class="mono">${data.wsClients}</span></div>`;
-      document.getElementById('hostInfo').innerHTML = hostsHtml;
+        if (data.appLinks) {
+          appLinks = data.appLinks;
+          document.getElementById('apkDownloadLink').href = appLinks.apkDownloadUrl || '#';
+          if (appLinks.apkQrSvg && appLinks.apkQrSvg !== lastApkQrSvg) {
+            lastApkQrSvg = appLinks.apkQrSvg;
+            document.getElementById('apkQrBox').innerHTML = appLinks.apkQrSvg;
+          }
+          if (appLinks.webAppQrSvg && appLinks.webAppQrSvg !== lastWebQrSvg) {
+            lastWebQrSvg = appLinks.webAppQrSvg;
+            document.getElementById('webQrBox').innerHTML = appLinks.webAppQrSvg;
+          }
+          document.getElementById('webUrlText').textContent = appLinks.webAppUrl || '';
+          const webLine = document.getElementById('webStatusLine');
+          const webRow = document.getElementById('webActionRow');
+          if (appLinks.webAppBuilt) {
+            webLine.textContent = 'Ready — scan with any phone camera to open without installing an APK.';
+            webRow.innerHTML = `<a class="link-btn" href="${escapeHtml(appLinks.webAppUrl)}" target="_blank" rel="noopener">Open Web App</a><button data-copy="${escapeHtml(appLinks.webAppUrl)}" onclick="copyText(this.dataset.copy, 'Web App URL copied.')">Copy URL</button>`;
+          } else {
+            webLine.textContent = 'Not built yet — opening this link offers the Android APK fallback.';
+            const buildCmd = 'node scripts/setup.mjs --build-web';
+            webRow.innerHTML = `<button data-copy="${buildCmd}" onclick="copyText(this.dataset.copy, 'Build command copied.')">Copy Build Command</button>`;
+          }
+        }
 
-      document.getElementById('toggleScreen').checked = Boolean(data.settings.allowScreenWatch);
-      document.getElementById('toggleExec').checked = Boolean(data.settings.allowWorkspaceExec);
+        renderChecklist(data.setup, data.settings);
 
-      const t = data.telemetry || {};
-      document.getElementById('telemetryBox').innerHTML = `
-        <div class="kv"><span>Host</span><span class="mono">${t.hostname || '-'}</span></div>
-        <div class="kv"><span>Memory</span><span class="mono">${t.memoryUsedMb || 0} / ${t.memoryTotalMb || 0} MB (${t.memoryPercent || 0}%)</span></div>
-        <div class="kv"><span>USB ADB Devices</span><span class="mono">${(t.adbDevices || []).length}</span></div>
-      `;
+        const hostsHtml = (data.pairing.hosts || []).map(ip =>
+          `<div class="kv"><span>Wi-Fi Endpoint</span><span class="mono">${escapeHtml(ip)}:${escapeHtml(data.settings.port)}</span></div>`
+        ).join('') + `<div class="kv"><span>Live WS Clients</span><span class="mono">${escapeHtml(data.wsClients)}</span></div>`;
+        document.getElementById('hostInfo').innerHTML = hostsHtml;
 
-      const devs = data.devices || [];
-      document.getElementById('devCount').textContent = String(devs.length);
-      document.getElementById('devicesList').innerHTML = devs.length
-        ? devs.map(d => `
-          <div class="list-item">
-            <div>
-              <div><strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.platform)})</div>
-              <div class="mono">Last seen: ${escapeHtml(d.lastSeenAt || d.createdAt)}</div>
+        document.getElementById('toggleScreen').checked = Boolean(data.settings.allowScreenWatch);
+        document.getElementById('toggleExec').checked = Boolean(data.settings.allowWorkspaceExec);
+
+        const t = data.telemetry || {};
+        document.getElementById('telemetryBox').innerHTML = `
+          <div class="kv"><span>Host</span><span class="mono">${escapeHtml(t.hostname || '-')}</span></div>
+          <div class="kv"><span>Memory</span><span class="mono">${escapeHtml(t.memoryUsedMb || 0)} / ${escapeHtml(t.memoryTotalMb || 0)} MB (${escapeHtml(t.memoryPercent || 0)}%)</span></div>
+          <div class="kv"><span>USB ADB Devices</span><span class="mono">${(t.adbDevices || []).length}</span></div>
+        `;
+
+        const devs = data.devices || [];
+        document.getElementById('devCount').textContent = String(devs.length);
+        document.getElementById('devicesList').innerHTML = devs.length
+          ? devs.map(d => `
+            <div class="list-item">
+              <div>
+                <div><strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.platform)})</div>
+                <div class="mono">Last seen: ${escapeHtml(d.lastSeenAt || d.createdAt)}</div>
+              </div>
+              <button class="danger" data-id="${escapeHtml(d.id)}" onclick="revokeDevice(this.dataset.id)">Revoke</button>
             </div>
-            <button class="danger" onclick="revokeDevice('${escapeHtml(d.id)}')">Revoke</button>
-          </div>
-        `).join('')
-        : '<div class="mono">No paired phones yet. Scan QR or enter PIN in the Flutter app.</div>';
+          `).join('')
+          : '<div class="mono">No paired phones yet. Scan QR or enter PIN in the app.</div>';
 
-      const audits = data.audit || [];
-      document.getElementById('auditList').innerHTML = audits.length
-        ? audits.map(a => `
-          <div class="list-item">
-            <div>
-              <div><strong>${escapeHtml(a.action)}</strong> &middot; ${escapeHtml(a.deviceName || 'Device')}</div>
-              <div class="mono">${escapeHtml(a.summary || '')}</div>
+        const audits = data.audit || [];
+        document.getElementById('auditList').innerHTML = audits.length
+          ? audits.map(a => `
+            <div class="list-item">
+              <div>
+                <div><strong>${escapeHtml(a.action)}</strong> &middot; ${escapeHtml(a.deviceName || 'Device')}</div>
+                <div class="mono">${escapeHtml(a.summary || '')}</div>
+              </div>
+              <div class="mono">${escapeHtml((a.ts || '').replace('T', ' ').slice(0, 19))}</div>
             </div>
-            <div class="mono">${escapeHtml((a.ts || '').replace('T', ' ').slice(0, 19))}</div>
-          </div>
-        `).join('')
-        : '<div class="mono">No remote commands received yet.</div>';
+          `).join('')
+          : '<div class="mono">No remote commands received yet.</div>';
       } catch (err) {
         setToast(`Refresh error: ${err && err.message ? err.message : err}`);
       }
@@ -277,19 +538,7 @@
         setToast('QR payload not loaded yet.');
         return;
       }
-      const text = JSON.stringify(lastQrPayload);
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(text);
-          setToast('QR pairing JSON copied to clipboard.');
-          return;
-        }
-      } catch (_) {}
-      window.prompt('Copy QR pairing JSON:', text);
-    }
-
-    function escapeHtml(s) {
-      return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+      await copyText(JSON.stringify(lastQrPayload), 'QR pairing JSON copied to clipboard.');
     }
 
     async function rotatePin() {
@@ -326,11 +575,11 @@
       const res = await apiFetch('/_admin/adb-reverse', { method: 'POST', body: '{}' });
       const data = await res.json();
       setToast(res.ok ? `USB ADB reverse active: ${data.output}` : `ADB error: ${data.error}`);
-      refreshAll();
+      refreshAll(true);
     }
 
     refreshAll();
-    setInterval(refreshAll, 3500);
+    setInterval(() => refreshAll(false), 3500);
   </script>
 </body>
 </html>

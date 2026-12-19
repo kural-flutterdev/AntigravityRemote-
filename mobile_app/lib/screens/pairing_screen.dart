@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../models/remote_models.dart';
 import '../services/remote_controller.dart';
@@ -16,8 +17,23 @@ class PairingScreen extends StatefulWidget {
 class _PairingScreenState extends State<PairingScreen> {
   final _hostController = TextEditingController();
   final _pinController = TextEditingController();
-  final _deviceNameController = TextEditingController(text: 'My Phone');
+  final _deviceNameController = TextEditingController(
+    text: kIsWeb ? 'Browser Remote' : 'My Phone',
+  );
   bool _pairing = false;
+  bool _checkingUsb = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (kIsWeb && Uri.base.host.isNotEmpty) {
+      final scheme = Uri.base.scheme == 'https' ? 'https' : 'http';
+      final port = Uri.base.hasPort
+          ? Uri.base.port
+          : (scheme == 'https' ? 443 : 80);
+      _hostController.text = '$scheme://${Uri.base.host}:$port';
+    }
+  }
 
   @override
   void dispose() {
@@ -27,11 +43,15 @@ class _PairingScreenState extends State<PairingScreen> {
     super.dispose();
   }
 
+  String get _deviceName => _deviceNameController.text.trim().isEmpty
+      ? (kIsWeb ? 'Browser Remote' : 'Mobile Remote')
+      : _deviceNameController.text.trim();
+
   Future<void> _pairManual() async {
     final host = _hostController.text.trim();
     final pin = _pinController.text.trim();
     if (host.isEmpty || pin.isEmpty) {
-      _showError('Enter both PC host IP/URL and the 6-digit Pairing PIN.');
+      _showMessage('Enter both PC host IP/URL and the 6-digit Pairing PIN.');
       return;
     }
     setState(() => _pairing = true);
@@ -39,12 +59,10 @@ class _PairingScreenState extends State<PairingScreen> {
       await widget.controller.pairWithHost(
         baseUrl: host,
         pin: pin,
-        deviceName: _deviceNameController.text.trim().isEmpty
-            ? 'Mobile Remote'
-            : _deviceNameController.text.trim(),
+        deviceName: _deviceName,
       );
     } catch (e) {
-      if (mounted) _showError(e.toString());
+      if (mounted) _showMessage(e.toString());
     } finally {
       if (mounted) setState(() => _pairing = false);
     }
@@ -57,70 +75,84 @@ class _PairingScreenState extends State<PairingScreen> {
     if (payload == null || !mounted) return;
     setState(() => _pairing = true);
     try {
-      await widget.controller.pairWithQrPayload(
-        payload,
-        _deviceNameController.text.trim().isEmpty
-            ? 'Mobile Remote'
-            : _deviceNameController.text.trim(),
+      await widget.controller.pairWithQrPayload(payload, _deviceName);
+    } catch (e) {
+      if (mounted) _showMessage(e.toString());
+    } finally {
+      if (mounted) setState(() => _pairing = false);
+    }
+  }
+
+  Future<String?> _promptForPin({
+    required String title,
+    required String endpointLabel,
+    required IconData icon,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _PinPairDialog(
+        title: title,
+        endpointLabel: endpointLabel,
+        icon: icon,
+      ),
+    );
+  }
+
+  Future<void> _connectUsbAdb() async {
+    const usbBaseUrl = 'http://127.0.0.1:8787';
+    _hostController.text = '127.0.0.1:8787';
+    setState(() => _checkingUsb = true);
+    var reachable = false;
+    String hostName = 'USB ADB PC';
+    try {
+      final health = await widget.controller.api.checkHealth(usbBaseUrl);
+      if (health['ok'] == true &&
+          (health['service'] == null ||
+              health['service'] == 'antigravity-remote')) {
+        reachable = true;
+        final name = health['deviceName']?.toString().trim();
+        if (name != null && name.isNotEmpty) hostName = name;
+      }
+    } catch (_) {
+      reachable = false;
+    } finally {
+      if (mounted) setState(() => _checkingUsb = false);
+    }
+
+    if (!mounted) return;
+    if (!reachable) {
+      _showMessage(
+        'USB tunnel not detected at 127.0.0.1:8787. Enable USB Debugging and run Easy Connect (or adb reverse tcp:8787 tcp:8787) on your PC.',
+        isError: false,
+      );
+      return;
+    }
+
+    final pin = await _promptForPin(
+      title: 'Pair with $hostName',
+      endpointLabel: '127.0.0.1:8787 (USB ADB)',
+      icon: Icons.usb_rounded,
+    );
+    if (pin == null || pin.isEmpty || !mounted) return;
+    setState(() => _pairing = true);
+    try {
+      await widget.controller.pairWithHost(
+        baseUrl: usbBaseUrl,
+        pin: pin,
+        deviceName: _deviceName,
       );
     } catch (e) {
-      if (mounted) _showError(e.toString());
+      if (mounted) _showMessage(e.toString());
     } finally {
       if (mounted) setState(() => _pairing = false);
     }
   }
 
   Future<void> _pairDiscovered(DiscoveredHost host) async {
-    final cs = context.cs;
-    final pinCtrl = TextEditingController();
-    final pin = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.desktop_windows_outlined),
-        title: Text('Pair with ${host.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Endpoint: ${host.primaryHost}:${host.port}',
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 12,
-                color: cs.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: pinCtrl,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              autofocus: true,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 6,
-              ),
-              decoration: const InputDecoration(
-                labelText: '6-digit Pairing PIN',
-                counterText: '',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, pinCtrl.text.trim()),
-            child: const Text('Connect'),
-          ),
-        ],
-      ),
+    final pin = await _promptForPin(
+      title: 'Pair with ${host.name}',
+      endpointLabel: '${host.primaryHost}:${host.port}',
+      icon: Icons.desktop_windows_outlined,
     );
     if (pin == null || pin.isEmpty || !mounted) return;
     setState(() => _pairing = true);
@@ -129,25 +161,30 @@ class _PairingScreenState extends State<PairingScreen> {
       await widget.controller.pairWithHost(
         baseUrl: url,
         pin: pin,
-        deviceName: _deviceNameController.text.trim().isEmpty
-            ? 'Mobile Remote'
-            : _deviceNameController.text.trim(),
+        deviceName: _deviceName,
       );
     } catch (e) {
-      if (mounted) _showError(e.toString());
+      if (mounted) _showMessage(e.toString());
     } finally {
       if (mounted) setState(() => _pairing = false);
     }
   }
 
-  void _showError(String msg) {
+  void _showMessage(String msg, {bool isError = true}) {
     final cs = context.cs;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: cs.errorContainer,
-        content: Text(msg, style: TextStyle(color: cs.onErrorContainer)),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          backgroundColor: isError ? cs.errorContainer : cs.inverseSurface,
+          content: Text(
+            msg,
+            style: TextStyle(
+              color: isError ? cs.onErrorContainer : cs.onInverseSurface,
+            ),
+          ),
+        ),
+      );
   }
 
   @override
@@ -188,11 +225,12 @@ class _PairingScreenState extends State<PairingScreen> {
           ],
         ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.radar_rounded),
-            tooltip: 'Scan LAN for PCs',
-            onPressed: c.refreshLanDiscovery,
-          ),
+          if (!kIsWeb)
+            IconButton(
+              icon: const Icon(Icons.radar_rounded),
+              tooltip: 'Scan LAN for PCs',
+              onPressed: c.refreshLanDiscovery,
+            ),
           Padding(
             padding: const EdgeInsets.only(right: 6),
             child: IconButton(
@@ -228,7 +266,7 @@ class _PairingScreenState extends State<PairingScreen> {
                       const GoogleFourDotMark(size: 6, spacing: 4),
                       const SizedBox(width: 8),
                       Text(
-                        'Antigravity Bridge',
+                        kIsWeb ? 'Browser Remote' : 'Antigravity Bridge',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -250,7 +288,9 @@ class _PairingScreenState extends State<PairingScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Watch live agent execution, inspect desktop frames, manage project workspaces, and dispatch commands directly from your phone.',
+                  kIsWeb
+                      ? 'Your PC URL is pre-filled below. Enter the 6-digit Pairing PIN shown in Antigravity Remote Bridge to connect.'
+                      : 'Watch live agent execution, inspect desktop frames, manage project workspaces, and dispatch commands directly from your phone.',
                   style: TextStyle(
                     fontSize: 13.5,
                     color: cs.onSurfaceVariant,
@@ -262,63 +302,129 @@ class _PairingScreenState extends State<PairingScreen> {
                   children: [
                     Expanded(
                       child: FilledButton.icon(
-                        onPressed: _pairing ? null : _scanQr,
+                        onPressed: (_pairing || _checkingUsb) ? null : _scanQr,
                         icon: _pairing
                             ? const SizedBox(
                                 width: 17,
                                 height: 17,
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               )
-                            : const Icon(Icons.qr_code_scanner_rounded, size: 19),
-                        label: Text(_pairing ? 'Connecting...' : 'Scan Host QR'),
+                            : Icon(
+                                kIsWeb ? Icons.paste_rounded : Icons.qr_code_scanner_rounded,
+                                size: 19,
+                              ),
+                        label: Text(
+                          _pairing
+                              ? 'Connecting...'
+                              : (kIsWeb ? 'Paste QR JSON' : 'Scan Host QR'),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    FilledButton.tonalIcon(
-                      onPressed: _pairing
-                          ? null
-                          : () {
-                              _hostController.text = '127.0.0.1:8787';
-                            },
-                      icon: const Icon(Icons.usb_rounded, size: 19),
-                      label: const Text('USB ADB'),
-                    ),
+                    if (!kIsWeb) ...[
+                      const SizedBox(width: 10),
+                      FilledButton.tonalIcon(
+                        onPressed: (_pairing || _checkingUsb) ? null : _connectUsbAdb,
+                        icon: _checkingUsb
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.usb_rounded, size: 19),
+                        label: Text(_checkingUsb ? 'Checking...' : 'USB ADB'),
+                      ),
+                    ],
                   ],
                 ),
               ],
             ),
           ),
 
-          if (discovered.isNotEmpty) ...[
+          if (!kIsWeb) ...[
             const SizedBox(height: 24),
             const _SectionLabel('Discovered on Wi-Fi'),
             const SizedBox(height: 10),
-            for (final d in discovered)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Card(
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    leading: CircleAvatar(
-                      backgroundColor: d.sidecarConnected ? g.greenContainer : g.yellowContainer,
-                      child: Icon(
-                        Icons.desktop_windows_outlined,
-                        color: d.sidecarConnected ? g.green : g.yellow,
+            if (discovered.isNotEmpty)
+              for (final d in discovered)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Card(
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      leading: CircleAvatar(
+                        backgroundColor: d.sidecarConnected ? g.greenContainer : g.yellowContainer,
+                        child: Icon(
+                          Icons.desktop_windows_outlined,
+                          color: d.sidecarConnected ? g.green : g.yellow,
+                        ),
+                      ),
+                      title: Text(
+                        d.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                      ),
+                      subtitle: Text(
+                        '${d.hosts.join(", ")}:${d.port} • ${d.sidecarConnected ? "Sidecar ready" : "Standalone"}',
+                        style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                      ),
+                      trailing: FilledButton.tonal(
+                        onPressed: _pairing ? null : () => _pairDiscovered(d),
+                        child: const Text('Pair'),
                       ),
                     ),
-                    title: Text(
-                      d.name,
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-                    ),
-                    subtitle: Text(
-                      '${d.hosts.join(", ")}:${d.port} • ${d.sidecarConnected ? "Sidecar ready" : "Standalone"}',
-                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-                    ),
-                    trailing: FilledButton.tonal(
-                      onPressed: _pairing ? null : () => _pairDiscovered(d),
-                      child: const Text('Pair'),
-                    ),
                   ),
+                )
+            else
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.45),
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.wifi_find_rounded, size: 20, color: cs.onSurfaceVariant),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'No PC found on Wi-Fi yet',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            'Ensure Easy Connect or Antigravity is running on the same Wi-Fi, allow ports 8787/8788 in Windows Firewall, or tap Scan Host QR.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurfaceVariant,
+                              height: 1.4,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: c.refreshLanDiscovery,
+                            icon: const Icon(Icons.refresh_rounded, size: 16),
+                            label: const Text('Scan again'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
           ],
@@ -403,6 +509,10 @@ class _PairingScreenState extends State<PairingScreen> {
                 TextField(
                   controller: _pinController,
                   keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) {
+                    if (!_pairing) _pairManual();
+                  },
                   maxLength: 6,
                   style: const TextStyle(
                     fontFamily: 'monospace',
@@ -434,6 +544,84 @@ class _PairingScreenState extends State<PairingScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _PinPairDialog extends StatefulWidget {
+  final String title;
+  final String endpointLabel;
+  final IconData icon;
+
+  const _PinPairDialog({
+    required this.title,
+    required this.endpointLabel,
+    required this.icon,
+  });
+
+  @override
+  State<_PinPairDialog> createState() => _PinPairDialogState();
+}
+
+class _PinPairDialogState extends State<_PinPairDialog> {
+  final _pinCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _pinCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.cs;
+    return AlertDialog(
+      icon: Icon(widget.icon),
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Endpoint: ${widget.endpointLabel}',
+            style: TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 12,
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _pinCtrl,
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.done,
+            maxLength: 6,
+            autofocus: true,
+            textAlign: TextAlign.center,
+            onSubmitted: (val) => Navigator.pop(context, val.trim()),
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 6,
+            ),
+            decoration: const InputDecoration(
+              labelText: '6-digit Pairing PIN',
+              counterText: '',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _pinCtrl.text.trim()),
+          child: const Text('Connect'),
+        ),
+      ],
     );
   }
 }

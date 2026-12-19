@@ -1,10 +1,28 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = path.join(__dirname, 'screen_stream.py');
+
+export function resolvePythonCommand({
+  bridgeDir = __dirname,
+  platform = process.platform,
+  env = process.env,
+} = {}) {
+  if (env.ANTIGRAVITY_REMOTE_PYTHON && env.ANTIGRAVITY_REMOTE_PYTHON.trim()) {
+    return env.ANTIGRAVITY_REMOTE_PYTHON.trim();
+  }
+  const venvCandidate = platform === 'win32'
+    ? path.join(bridgeDir, '.venv', 'Scripts', 'python.exe')
+    : path.join(bridgeDir, '.venv', 'bin', 'python');
+  if (fs.existsSync(venvCandidate)) {
+    return venvCandidate;
+  }
+  return platform === 'win32' ? 'python' : 'python3';
+}
 
 export class ScreenStreamManager extends EventEmitter {
   #proc = null;
@@ -71,7 +89,7 @@ export class ScreenStreamManager extends EventEmitter {
   #ensureProcess() {
     if (this.#proc || !this.#enabled) return;
     this.#buffer = Buffer.alloc(0);
-    const pythonCmd = process.env.ANTIGRAVITY_REMOTE_PYTHON || 'python';
+    const pythonCmd = resolvePythonCommand();
     const proc = spawn(pythonCmd, ['-u', SCRIPT_PATH], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,

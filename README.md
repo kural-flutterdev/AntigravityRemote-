@@ -90,35 +90,34 @@ flowchart LR
 | [Flutter](https://flutter.dev/) | `3.44+` | Building/running the mobile, desktop, or web app (Dart `3.12+`) |
 | [Android Platform-Tools (`adb`)](https://developer.android.com/tools/releases/platform-tools) | Latest | Optional: USB cable mode & Easy Connect app launch |
 
-### 2. Clone & Install Optional Screen-Streaming Dependencies
+### 2. Clone & Run One-Command Setup (Recommended)
 
 ```bash
 git clone https://github.com/kural-flutterdev/AntigravityRemote-.git
 cd AntigravityRemote-
 
-# Optional: enable live PC screen streaming in the Screen tab
-pip install -r bridge/requirements.txt
+# Checks Node/Python/ADB/Flutter, sets up bridge/.venv for screen streaming,
+# installs the Antigravity Sidecar plugin, offers Windows Firewall + shortcut setup,
+# and optionally builds the zero-install Browser Web App (/app/).
+node scripts/setup.mjs
 ```
 
-### 3. Register the Antigravity Sidecar Plugin (Recommended)
+*(On Windows, you can double-click `scripts\setup.bat`. Use `node scripts/setup.mjs --check` to inspect readiness without changing anything, or pass `--build-web` to enable the zero-install phone browser client at `http://<PC-IP>:8787/app/`.)*
 
-Installing the bundled plugin embeds the **Remote Bridge** QR/PIN dashboard directly inside Antigravity Desktop App and gives the bridge full access to active Antigravity conversations and model execution:
+Then **restart or reload Antigravity Desktop App** to activate the **Remote Bridge** pane.
 
-```bash
-node scripts/install-sidecar-plugin.mjs
-```
+> **Manual / Standalone Steps (Optional):**
+> - Sidecar plugin only: `node scripts/install-sidecar-plugin.mjs` (or `.\scripts\install-sidecar-plugin.ps1`)
+> - Screen streaming deps only: `pip install -r bridge/requirements.txt` (`bridge/.venv` is auto-detected when created by `setup.mjs`)
+> - Windows Wi-Fi Firewall only (Admin PowerShell): `.\scripts\allow-firewall.ps1`
+> - Without the Antigravity Desktop sidecar, the bridge still runs in standalone mode for local transcripts, Git/file inspection, telemetry, and screen streaming.
 
-*(On Windows PowerShell you can also run `.\scripts\install-sidecar-plugin.ps1`.)*  
-Then **restart or reload Antigravity Desktop App**.
-
-> **Standalone Mode:** If you run the bridge without the Antigravity Desktop sidecar, it still serves local transcripts, workspace Git/file inspection, host telemetry, and screen streaming.
-
-### 4. Launch with Easy Connect
+### 3. Launch with Easy Connect
 
 **Windows (One-Click Desktop Shortcut):**
 
 ```powershell
-# Creates an "Antigravity Remote" shortcut on your Windows Desktop
+# Created automatically by setup.mjs, or run manually:
 powershell -ExecutionPolicy Bypass -File .\scripts\create-desktop-shortcut.ps1
 ```
 
@@ -126,17 +125,20 @@ Double-click **Antigravity Remote** on your Desktop (or run `scripts\easy-connec
 1. Checks `http://127.0.0.1:8787/api/health` (or starts the standalone bridge if needed).
 2. Prints your **6-digit Pairing PIN** and **LAN Wi-Fi endpoints**.
 3. Runs `adb reverse tcp:8787 tcp:8787` and launches **Antigravity Remote** on any connected Android phone.
-4. Opens the local **Pairing QR Dashboard** in your browser.
+4. Opens the local **Pairing QR & Setup Checklist Dashboard** in your browser.
 
-*(Windows Wi-Fi Firewall Note: If your phone cannot reach the PC over Wi-Fi, run PowerShell as Administrator and execute `.\scripts\allow-firewall.ps1` to allow TCP `8787` and UDP `8788` on Private networks.)*
+### 4. Open on Your Phone
 
-### 5. Install the Mobile App
-
-**Option A — Direct Download on Your Phone (Fastest):**
-1. Open this repository on your phone and tap **[Download Android APK](https://github.com/kural-flutterdev/AntigravityRemote-/raw/main/releases/AntigravityRemote.apk)** (stored in [`releases/AntigravityRemote.apk`](releases/AntigravityRemote.apk)).
+**Option A — Android APK (Fastest):**
+1. Scan the **Android APK QR code** on the PC dashboard (or tap **[Download Android APK](https://github.com/kural-flutterdev/AntigravityRemote-/raw/main/releases/AntigravityRemote.apk)** from [`releases/AntigravityRemote.apk`](releases/AntigravityRemote.apk)).
 2. Open the downloaded `.apk` on Android and allow **Install unknown apps** if prompted.
 
-**Option B — Build from Source:**
+**Option B — Zero-Install Browser Web App (Android & iOS):**
+1. Run `node scripts/setup.mjs --build-web` on your PC (requires Flutter `3.44+`).
+2. Scan the **Browser (Android / iOS)** QR code on the PC dashboard (or visit `http://<PC-IP>:8787/app/` on the same Wi-Fi). The host URL is pre-filled automatically — just enter the 6-digit Pairing PIN.
+   *(If the web app isn't built yet, `/app/` displays a direct APK download fallback page.)*
+
+**Option C — Build Android APK from Source:**
 
 ```bash
 cd mobile_app
@@ -147,10 +149,10 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 
 On Windows, you can also run `scripts\build-apk.bat` to build and update `releases\AntigravityRemote.apk`.
 
-### 6. Pair & Command
+### 5. Pair & Command
 
 1. Open **Antigravity Remote** on your phone.
-2. Tap **Scan Host QR** (and scan the QR in Antigravity's **Remote Bridge** pane or `http://127.0.0.1:8787/`), **OR** tap your PC under **Discovered on Wi-Fi** and enter the 6-digit PIN, **OR** tap **USB ADB** (`127.0.0.1:8787`) when connected over USB.
+2. Tap **Scan Host QR** (and scan the QR in Antigravity's **Remote Bridge** pane or `http://127.0.0.1:8787/`), **OR** tap your PC under **Discovered on Wi-Fi** and enter the 6-digit PIN, **OR** tap **USB ADB** (which checks `127.0.0.1:8787` automatically and prompts for the PIN when ready).
 3. Send any prompt from the bottom composer and watch Antigravity execute live!
 
 ---
@@ -225,7 +227,8 @@ python -m py_compile ../bridge/screen_stream.py
 | --- | --- | --- |
 | `ANTIGRAVITY_REMOTE_PORT` | `8787` | TCP port for HTTP API, WebSocket, and Admin Dashboard |
 | `ANTIGRAVITY_REMOTE_DISCOVERY_PORT` | `8788` | UDP port for LAN host discovery |
-| `ANTIGRAVITY_REMOTE_PYTHON` | `python` | Python executable path for `screen_stream.py` |
+| `ANTIGRAVITY_REMOTE_PYTHON` | auto (`bridge/.venv` → `python`/`python3`) | Python executable path override for `screen_stream.py` |
+| `ANTIGRAVITY_REMOTE_WEB_DIR` | `bridge/public/app` or `mobile_app/build/web` | Override directory served at `/app/` for the Browser Web App |
 | `ANTIGRAVITY_APP_DATA_DIR` | `~/.gemini/antigravity` | Override Antigravity brain/transcript root directory |
 | `ANTIGRAVITY_CONFIG_ROOT` | `~/.gemini/config` | Target directory used by `install-sidecar-plugin.mjs` |
 

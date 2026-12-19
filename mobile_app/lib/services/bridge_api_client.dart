@@ -113,11 +113,27 @@ class BridgeApiClient {
       rethrow;
     } on TimeoutException {
       throw BridgeApiException(
-        'Timed out connecting to $baseUrl. Ensure PC & phone share Wi-Fi (or USB ADB) and firewall allows port ${uri.port}.',
+        'Timed out connecting to $baseUrl. Make sure PC & phone are on the same Wi-Fi (or USB ADB is running) and allow TCP ${uri.port} in Windows Firewall.',
       );
     } catch (e) {
+      final raw = e.toString().toLowerCase();
+      if (raw.contains('connection refused')) {
+        final isLoopback = uri.host == '127.0.0.1' || uri.host == 'localhost';
+        throw BridgeApiException(
+          isLoopback
+              ? 'USB tunnel not active at $baseUrl. Run Easy Connect (or adb reverse tcp:${uri.port} tcp:${uri.port}) on your PC first.'
+              : 'Connection refused at $baseUrl. Confirm the Antigravity Remote Bridge is running on your PC.',
+        );
+      }
+      if (raw.contains('network is unreachable') ||
+          raw.contains('no route to host') ||
+          raw.contains('failed host lookup')) {
+        throw BridgeApiException(
+          'Cannot reach $baseUrl on this network. Connect both devices to the same Wi-Fi, or use USB ADB.',
+        );
+      }
       throw BridgeApiException(
-        'Could not reach $baseUrl ($e). Check Wi-Fi, Windows Firewall, or USB ADB.',
+        'Could not reach $baseUrl. Check same Wi-Fi, Windows Firewall (scripts/allow-firewall.ps1), or USB ADB.',
       );
     }
   }

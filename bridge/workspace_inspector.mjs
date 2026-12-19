@@ -174,6 +174,153 @@ export async function enableAdbReverse(port) {
   return { ok: true, output: (stdout || stderr || 'ok').trim() };
 }
 
+let cachedSetupChecks = null;
+let cachedSetupChecksAt = 0;
+let cachedSetupCacheKey = '';
+const SETUP_CACHE_TTL_MS = 25_000;
+
+async function probePython(pythonCandidates) {
+  const probeScript = [
+    'import json, sys',
+    'def has(m):',
+    '    try:',
+    '        __import__(m); return True',
+    '    except Exception:',
+    '        return False',
+    'print(json.dumps({"version": f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}", "executable": sys.executable, "hasPillow": has("PIL"), "hasPsutil": has("psutil"), "hasWin32": has("win32gui"), "inVenv": sys.prefix != getattr(sys, "base_prefix", sys.prefix)}))',
+  ].join('\n');
+
+  for (const cmd of pythonCandidates) {
+    if (!cmd) continue;
+    try {
+      const { stdout } = await execFileAsync(cmd, ['-c', probeScript], {
+        encoding: 'utf-8',
+        timeout: 2500,
+        windowsHide: true,
+      });
+      const parsed = JSON.parse(stdout.trim());
+      return {
+        available: true,
+        command: cmd,
+        version: parsed.version || null,
+        executable: parsed.executable || cmd,
+        hasPillow: Boolean(parsed.hasPillow),
+        hasPsutil: Boolean(parsed.hasPsutil),
+        hasWin32: Boolean(parsed.hasWin32),
+        inVenv: Boolean(parsed.inVenv),
+        ready: process.platform === 'win32'
+          ? Boolean(parsed.hasPillow && parsed.hasWin32)
+          : Boolean(parsed.hasPillow),
+      };
+    } catch {
+      // Try next Python candidate
+    }
+  }
+  return {
+    available: false,
+    command: null,
+    version: null,
+    executable: null,
+    hasPillow: false,
+    hasPsutil: false,
+    hasWin32: false,
+    inVenv: false,
+    ready: false,
+  };
+}
+
+async function probeAdb() {
+  try {
+    const { stdout } = await execFileAsync('adb', ['devices'], {
+      encoding: 'utf-8',
+      timeout: 8000,
+      windowsHide: true,
+    });
+    const connectedCount = stdout
+      .split(/\r?\n/)
+      .slice(1)
+      .map((l) => l.trim())
+      .filter((l) => /\bdevice$/.test(l)).length;
+    return { available: true, connectedCount };
+  } catch {
+    return { available: false, connectedCount: 0 };
+  }
+}
+
+async function probeWindowsFirewall(port, discoveryPort) {
+  if (process.platform !== 'win32') {
+    return { applicable: false, checked: false, tcpAllowed: true, udpAllowed: true };
+  }
+  const psScript = [
+    `$tcp = $false; $udp = $false`,
+    `try {`,
+    `  $r1 = Get-NetFirewallRule -DisplayName "Antigravity Remote Bridge (TCP ${Number(port)})" -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' }`,
+    `  if ($r1) { $tcp = $true }`,
+    `  $r2 = Get-NetFirewallRule -DisplayName "Antigravity Remote Discovery (UDP ${Number(discoveryPort)})" -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' }`,
+    `  if ($r2) { $udp = $true }`,
+    `  [pscustomobject]@{ checked = $true; tcpAllowed = $tcp; udpAllowed = $udp } | ConvertTo-Json -Compress`,
+    `} catch {`,
+    `  [pscustomobject]@{ checked = $false; tcpAllowed = $false; udpAllowed = $false } | ConvertTo-Json -Compress`,
+    `}`,
+  ].join('; ');
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      { encoding: 'utf-8', timeout: 4500, windowsHide: true }
+    );
+    const parsed = JSON.parse(stdout.trim());
+    return {
+      applicable: true,
+      checked: Boolean(parsed.checked),
+      tcpAllowed: Boolean(parsed.tcpAllowed),
+      udpAllowed: Boolean(parsed.udpAllowed),
+    };
+  } catch {
+    return { applicable: true, checked: false, tcpAllowed: false, udpAllowed: false };
+  }
+}
+
+export async function getSetupChecks({
+  port = 8787,
+  discoveryPort = 8788,
+  pythonCmd = '',
+  webAppDir = null,
+  force = false,
+} = {}) {
+  const webBuilt = Boolean(webAppDir && fs.existsSync(path.join(webAppDir, 'index.html')));
+  const cacheKey = `${port}:${discoveryPort}:${pythonCmd}`;
+  const now = Date.now();
+  if (!force && cachedSetupChecks && cachedSetupCacheKey === cacheKey && now - cachedSetupChecksAt < SETUP_CACHE_TTL_MS) {
+    return {
+      ...cachedSetupChecks,
+      webApp: { built: webBuilt, path: '/app/' },
+    };
+  }
+
+  const candidates = Array.from(
+    new Set([pythonCmd, 'python', 'python3', 'py'].filter(Boolean))
+  );
+  const [python, adb, firewall] = await Promise.all([
+    probePython(candidates),
+    probeAdb(),
+    probeWindowsFirewall(port, discoveryPort),
+  ]);
+
+  const nodeMajor = Number(String(process.versions.node || '0').split('.')[0]) || 0;
+  cachedSetupChecks = {
+    node: { version: process.versions.node, ok: nodeMajor >= 22 },
+    python,
+    adb,
+    firewall,
+    webApp: { built: webBuilt, path: '/app/' },
+    checkedAt: new Date().toISOString(),
+  };
+  cachedSetupChecksAt = now;
+  cachedSetupCacheKey = cacheKey;
+  return cachedSetupChecks;
+}
+
 export async function execWorkspaceShellCommand(cwd, commandLine) {
   const resolved = path.resolve(String(cwd || ''));
   if (!resolved || !fs.existsSync(resolved)) {

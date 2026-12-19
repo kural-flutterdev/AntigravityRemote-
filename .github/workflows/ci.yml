@@ -18,12 +18,13 @@ jobs:
       - name: Run Bridge tests
         working-directory: bridge
         run: npm test
-      - name: Test Sidecar Plugin installer
+      - name: Test Sidecar Plugin installer & Setup check
         run: |
           TMP_CFG=$(mktemp -d)
           ANTIGRAVITY_CONFIG_ROOT="$TMP_CFG" node scripts/install-sidecar-plugin.mjs
           test -f "$TMP_CFG/plugins/antigravity-remote/sidecars/remote-bridge/sidecar.json"
           rm -rf "$TMP_CFG"
+          node scripts/setup.mjs --check
 
   screen-streamer:
     name: Screen Streamer (Python)

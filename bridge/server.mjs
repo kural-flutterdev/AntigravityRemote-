@@ -8,12 +8,13 @@ import { AVAILABLE_MODELS, AntigravityClient, normalizeModelId } from './antigra
 import { ConfigStore, getLanAddresses, resolveAppDataDir } from './config.mjs';
 import { LanDiscovery } from './discovery.mjs';
 import { generateQrSvg } from './qr_svg.mjs';
-import { ScreenStreamManager } from './screen_manager.mjs';
+import { ScreenStreamManager, resolvePythonCommand } from './screen_manager.mjs';
 import { TranscriptStore, isValidConversationId } from './transcript_watcher.mjs';
 import {
   enableAdbReverse,
   execWorkspaceShellCommand,
   getGitDiff,
+  getSetupChecks,
   getSystemTelemetry,
   inspectGitWorkspace,
   listWorkspaceDirectory,
@@ -22,18 +23,105 @@ import {
 import { acceptWebSocketUpgrade } from './ws_server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
 const DASHBOARD_HTML = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf-8');
+const DEFAULT_APK_DOWNLOAD_URL = 'https://github.com/kural-flutterdev/AntigravityRemote-/raw/main/releases/AntigravityRemote.apk';
 
 const MIME = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
   '.md': 'text/markdown; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.map': 'application/json; charset=utf-8',
 };
+
+function resolveWebAppDir(explicitDir = null) {
+  const candidates = [
+    explicitDir,
+    process.env.ANTIGRAVITY_REMOTE_WEB_DIR,
+    path.join(__dirname, 'public', 'app'),
+    path.join(REPO_ROOT, 'mobile_app', 'build', 'web'),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    const resolved = path.resolve(dir);
+    if (fs.existsSync(path.join(resolved, 'index.html'))) {
+      return resolved;
+    }
+  }
+  return null;
+}
+
+function escapeHtmlAttr(str) {
+  return String(str || '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[c]));
+}
+
+function buildWebAppNotBuiltHtml(apkDownloadUrl) {
+  const safeUrl = escapeHtmlAttr(apkDownloadUrl);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antigravity Remote — Mobile Web App</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px;
+      background: #0b101b; color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      max-width: 460px; width: 100%; background: #131b2e; border: 1px solid #24304d;
+      border-radius: 16px; padding: 24px; line-height: 1.5;
+    }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0 0 14px; color: #94a3b8; font-size: 14px; }
+    a.btn {
+      display: inline-block; width: 100%; text-align: center; padding: 12px 16px;
+      border-radius: 10px; background: #0284c7; color: #fff; text-decoration: none;
+      font-weight: 600; margin-bottom: 14px;
+    }
+    code {
+      display: block; padding: 10px 12px; background: #0f172a; border: 1px solid #24304d;
+      border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px; color: #cbd5e1; overflow-x: auto;
+    }
+    .hint { font-size: 12px; color: #94a3b8; margin-top: 12px; margin-bottom: 0; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Antigravity Remote</h1>
+    <p>The browser web app has not been built on this PC yet. On Android, install the ready-to-use APK directly:</p>
+    <a class="btn" href="${safeUrl}">Download Android APK</a>
+    <p style="margin-bottom:8px;">Or build the zero-install browser app on your PC (works on Android &amp; iOS):</p>
+    <code>node scripts/setup.mjs --build-web</code>
+    <p class="hint">Requires Flutter 3.44+ on the PC. Once built, refresh this page to open the web client.</p>
+  </main>
+</body>
+</html>`;
+}
 
 function sendJson(res, status, data) {
   res.writeHead(status, {
@@ -177,10 +265,36 @@ export async function createBridgeRuntime(options = {}) {
     });
   }
 
-  async function buildAdminState() {
+  const apkDownloadUrl = options.apkDownloadUrl || DEFAULT_APK_DOWNLOAD_URL;
+  const getWebAppDir = () => (options.webAppDir !== undefined
+    ? (options.webAppDir && fs.existsSync(path.join(options.webAppDir, 'index.html')) ? path.resolve(options.webAppDir) : null)
+    : resolveWebAppDir());
+
+  async function buildAdminState({ forceSetupRefresh = false } = {}) {
     const qrPayload = config.buildQrPayload();
     const qrText = JSON.stringify(qrPayload);
-    const telemetry = await getSystemTelemetry();
+    const activePort = server.address()?.port || config.port;
+    const primaryHost = qrPayload.hosts?.[0] || '127.0.0.1';
+    const webAppUrl = `http://${primaryHost}:${activePort}/app/`;
+    const webAppDir = getWebAppDir();
+    const [telemetry, setup] = await Promise.all([
+      getSystemTelemetry(),
+      options.disableSetupChecks
+        ? Promise.resolve({
+            node: { version: process.versions.node, ok: true },
+            python: { available: false, ready: false, hasPillow: false, hasWin32: false, inVenv: false },
+            adb: { available: false, connectedCount: 0 },
+            firewall: { applicable: false, checked: false, tcpAllowed: true, udpAllowed: true },
+            webApp: { built: Boolean(webAppDir), path: '/app/' },
+          })
+        : getSetupChecks({
+            port: activePort,
+            discoveryPort: config.discoveryPort,
+            pythonCmd: resolvePythonCommand(),
+            webAppDir,
+            force: forceSetupRefresh,
+          }),
+    ]);
     return {
       antigravity: antigravity.statusSummary,
       settings: config.publicSettings(),
@@ -189,6 +303,25 @@ export async function createBridgeRuntime(options = {}) {
         hosts: qrPayload.hosts,
         qrPayload,
         qrSvg: generateQrSvg(qrText, { sizePx: 240, margin: 4 }),
+      },
+      appLinks: {
+        apkDownloadUrl,
+        apkQrSvg: generateQrSvg(apkDownloadUrl, { sizePx: 180, margin: 4 }),
+        webAppUrl,
+        webAppBuilt: Boolean(webAppDir),
+        webAppQrSvg: generateQrSvg(webAppUrl, { sizePx: 180, margin: 4 }),
+      },
+      setup: {
+        ...setup,
+        sidecar: {
+          connected: antigravity.isConnected,
+          sidecarMode: antigravity.isSidecarEnvironment,
+        },
+        webApp: {
+          built: Boolean(webAppDir),
+          path: '/app/',
+          url: webAppUrl,
+        },
       },
       devices: config.listDevices(),
       audit: config.readRecentAudit(30),
@@ -401,7 +534,8 @@ export async function createBridgeRuntime(options = {}) {
           return res.end(DASHBOARD_HTML);
         }
         if (method === 'GET' && pathname === '/_admin/state') {
-          return sendJson(res, 200, await buildAdminState());
+          const forceSetupRefresh = url.searchParams.get('refresh') === '1';
+          return sendJson(res, 200, await buildAdminState({ forceSetupRefresh }));
         }
         if (method === 'POST' && pathname === '/_admin/rotate-pin') {
           config.rotatePairingCredentials();
@@ -422,6 +556,51 @@ export async function createBridgeRuntime(options = {}) {
           const result = await enableAdbReverse(config.port);
           return sendJson(res, 200, result);
         }
+      }
+
+      // Optional LAN-accessible Flutter Web Client (/app/) — still requires Bearer token for /api/* and /ws
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/app') {
+        res.writeHead(302, { Location: '/app/' });
+        return res.end();
+      }
+      if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/app/')) {
+        const webDir = getWebAppDir();
+        if (!webDir) {
+          const fallbackHtml = buildWebAppNotBuiltHtml(apkDownloadUrl);
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          return method === 'HEAD' ? res.end() : res.end(fallbackHtml);
+        }
+        let rel = pathname.slice('/app/'.length);
+        try {
+          rel = decodeURIComponent(rel);
+        } catch {
+          return sendJson(res, 400, { error: 'Invalid path encoding' });
+        }
+        if (!rel || rel.endsWith('/')) rel = 'index.html';
+        const candidate = path.resolve(webDir, rel);
+        if (candidate !== webDir && !candidate.startsWith(webDir + path.sep)) {
+          return sendJson(res, 403, { error: 'Path traversal blocked.' });
+        }
+        let targetFile = candidate;
+        if (!fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+          if (!path.extname(rel)) {
+            targetFile = path.join(webDir, 'index.html');
+          } else {
+            return sendJson(res, 404, { error: 'Not found' });
+          }
+        }
+        const ext = path.extname(targetFile).toLowerCase();
+        const baseName = path.basename(targetFile);
+        const noCache = baseName === 'index.html' || baseName === 'flutter_bootstrap.js' || baseName === 'flutter_service_worker.js';
+        res.writeHead(200, {
+          'Content-Type': MIME[ext] || 'application/octet-stream',
+          'Cache-Control': noCache ? 'no-cache' : 'public, max-age=3600',
+        });
+        if (method === 'HEAD') return res.end();
+        return fs.createReadStream(targetFile).pipe(res);
       }
 
       // Everything under /api/* beyond /health and /pair requires paired device Bearer token

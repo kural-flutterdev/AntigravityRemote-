@@ -274,19 +274,58 @@ void main() {
     expect(BridgeApiClient.normalizeBaseUrl('http://127.0.0.1:8787/'), 'http://127.0.0.1:8787');
   });
 
-  testWidgets('PairingScreen renders QR, USB ADB, and manual host controls', (tester) async {
+  testWidgets('PairingScreen renders QR, USB ADB, LAN empty state, and hints when USB tunnel is offline', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final controller = RemoteController(discovery: _NoopLanDiscovery());
+    final offlineClient = MockClient((req) async {
+      throw http.ClientException('Connection refused', req.url);
+    });
+    final offlineController = RemoteController(
+      api: BridgeApiClient(client: offlineClient),
+      discovery: _NoopLanDiscovery(),
+    );
+    addTearDown(offlineController.dispose);
 
-    await tester.pumpWidget(AntigravityRemoteApp(controller: controller));
+    await tester.pumpWidget(AntigravityRemoteApp(controller: offlineController));
     await tester.pumpAndSettle();
 
     expect(find.text('Antigravity Remote'), findsOneWidget);
     expect(find.text('Scan Host QR'), findsOneWidget);
     expect(find.text('USB ADB'), findsOneWidget);
     expect(find.text('Pair & Connect'), findsOneWidget);
+    expect(find.text('No PC found on Wi-Fi yet'), findsOneWidget);
+    expect(find.text('Scan again'), findsOneWidget);
 
-    controller.dispose();
+    await tester.tap(find.text('USB ADB'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('USB tunnel not detected'), findsOneWidget);
+  });
+
+  testWidgets('PairingScreen USB ADB button opens PIN dialog when 127.0.0.1:8787 is healthy', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final onlineClient = MockClient((req) async {
+      if (req.url.host == '127.0.0.1' && req.url.path == '/api/health') {
+        return http.Response(
+          jsonEncode({'ok': true, 'service': 'antigravity-remote', 'deviceName': 'DevPC'}),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final onlineController = RemoteController(
+      api: BridgeApiClient(client: onlineClient),
+      discovery: _NoopLanDiscovery(),
+    );
+    addTearDown(onlineController.dispose);
+
+    await tester.pumpWidget(AntigravityRemoteApp(controller: onlineController));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('USB ADB'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pair with DevPC'), findsOneWidget);
+    expect(find.text('Endpoint: 127.0.0.1:8787 (USB ADB)'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('TimelineCard renders user, tool, and assistant steps', (tester) async {

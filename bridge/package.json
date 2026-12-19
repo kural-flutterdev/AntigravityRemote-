@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
+    "setup": "node ../scripts/setup.mjs",
     "easy-connect": "node ../scripts/easy-connect.mjs",
     "install-plugin": "node ../scripts/install-sidecar-plugin.mjs"
   },
