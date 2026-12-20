@@ -38,16 +38,21 @@ The host bridge is built with **zero third-party npm dependencies** (pure Node.j
   - **UDP LAN Auto-Discovery** (`8788`), **QR Code Scanner** (generated in pure JS via ISO/IEC 18004 without external QR libraries), **6-Digit Rotating PIN**, and **1-Click USB ADB Reverse Tunneling** (`127.0.0.1:8787`).
   - **Easy Connect Launcher** (`scripts/easy-connect.bat` / `.ps1` / `.mjs`) with a Desktop Shortcut generator that wakes the bridge, shows the PIN & QR dashboard, tunnels connected ADB devices, and launches the Android app automatically.
 - **Live Agent Timeline (`Live` Tab)**:
-  - Real-time `transcript.jsonl` streaming over a custom RFC-6455 WebSocket server.
+  - Real-time `transcript.jsonl` streaming over a custom RFC-6455 WebSocket server with unified text selection across steps.
+  - **Phone Image, Camera & File Uploads (`+` Composer Action)**: Attach multi-select gallery images, take a photo (Android/iOS), or pick any file from your phone (up to 25 MB) with live thumbnail/chip previews, optional text prompt, and clean user-bubble attachment badges.
+  - **Quick Slash Prompts**: Built-in `/plan`, `/boost`, `/goal`, `/swarm`, `Status`, and `Run Tests` presets accessible directly from the `+` action sheet.
   - Collapsible model thinking steps, tool call arguments/outputs, Markdown assistant responses, token usage, and an **Artifacts Viewer** (Markdown, JSON, text, and images).
   - Automatic prompt queuing when an agent turn is actively running.
 - **Live PC Screen Watch (`Screen` Tab)**:
   - Binary WebSocket JPEG frame stream (`bridge/screen_stream.py`) targeting either the **Antigravity window** (on Windows) or **Full Desktop**.
   - Pinch-to-zoom viewport, frame-diff deduplication, and **Eco / Balanced / HD** quality presets (`2–8 FPS`, `720–1280px`).
-- **Multi-Session Orchestration (`Chats` Tab)**:
-  - Search and filter conversations (`All`, `Running`, `Pinned`, `Starred`), pin/star/rename/archive/delete sessions, and launch new tasks with model and project workspace allocation.
+- **Multi-Session Orchestration (`Chats` Tab & Slide-Out Projects Drawer)**:
+  - Slide-out **Projects & Chat History Drawer** grouping sessions per workspace with live running indicators, `Show More` / `Show Less`, and quick new-task launching.
+  - Search and filter conversations (`All`, `Running`, `Pinned`, `Starred`), pin/star/rename/archive/delete sessions, and switch between current Gemini 4 Hydrogen / Neon / Carbon and Orchestrator models.
 - **Workspace, Git & Telemetry Inspector (`Projects` Tab)**:
   - Auto-discovers Antigravity workspaces, inspects `git status`, views color-coded diffs and recent commits, browses project files, and monitors host CPU, RAM, and connected ADB devices.
+- **Material 3 Light/Dark UI & Zero-Install Web App (`/app/`)**:
+  - Instant light/dark theme toggle in the app bar, plus a LAN-hosted Flutter Web client served at `/app/`.
 - **Localhost Admin Dashboard (`http://127.0.0.1:8787/`)**:
   - Integrated Antigravity Sidecar Auxiliary Pane showing the pairing QR/PIN, paired mobile devices with instant revocation, live command audit log, and runtime toggles for screen watch and remote workspace shell (`!cmd`).
 
@@ -180,7 +185,7 @@ AntigravityRemote/
 │   │   ├── screens/            # Pairing, QR Scanner, Live Session, Screen Watch, Chats, Workspace
 │   │   ├── services/           # HTTP client, WebSocket controller, UDP LAN discovery
 │   │   ├── theme/              # Light & Dark Material 3 theme tokens
-│   │   └── widgets/            # Command composer, timeline cards, workspace allocator
+│   │   └── widgets/            # Composer (+ uploads/prompts), timeline cards, projects drawer, task & allocator sheets
 │   └── test/widget_test.dart   # Flutter unit & widget test suite
 ├── sidecar-plugin/             # Antigravity Desktop Sidecar plugin manifest & template
 ├── scripts/                    # Easy Connect launchers, shortcut, firewall & APK scripts

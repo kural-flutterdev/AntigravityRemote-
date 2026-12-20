@@ -85,7 +85,9 @@ Rendered locally as SVG via an ISO/IEC 18004 pure-JS encoder (Byte mode, ECC Lev
 | `PATCH /api/conversations/:id` | Bearer | Update annotations (`title`, `pinned`, `starred`, `archived`) |
 | `DELETE /api/conversations/:id` | Bearer | Delete conversation |
 | `GET /api/conversations/:id/artifact?path=` | Bearer | Read artifact text or image bytes |
-| `POST /api/commands` | Bearer | Create conversation (`mode: "new"`), continue, or run workspace shell (`mode: "shell"`) |
+| `POST /api/uploads?name=` | Bearer | Upload binary image or file from phone (`<= 25 MB`) into `bridge/data/uploads/` |
+| `GET /api/uploads/:savedName` | Bearer | Download an uploaded attachment (path-traversal guarded) |
+| `POST /api/commands` | Bearer | Create conversation (`mode: "new"`), continue, or run workspace shell (`mode: "shell"`), with optional `attachments` and slash-command expansion |
 | `GET /api/projects` / `POST /api/projects` | Bearer | List discovered workspaces or register custom directory |
 | `GET /api/workspace/git?projectId=` | Bearer | Branch, changed files, and recent commits |
 | `GET /api/workspace/diff?projectId=&file=` | Bearer | Unstaged `git diff --no-color` |
