@@ -421,6 +421,13 @@ class RemoteController extends ChangeNotifier {
 
     try {
       _ws = WebSocketChannel.connect(wsUri);
+      unawaited(
+        _ws!.ready.catchError((Object err) {
+          if (!_disposed) {
+            _lastError = err.toString();
+          }
+        }),
+      );
       _phase = ConnectionPhase.connected;
       _reconnectAttempts = 0;
       _lastError = null;

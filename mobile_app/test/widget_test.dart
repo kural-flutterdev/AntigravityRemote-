@@ -721,8 +721,10 @@ void main() {
     // Pump once to mount the Image widget and start decoding, wait for the codec
     // failure in real async zone, then pump to render errorBuilder.
     await tester.pump();
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pump();
+    for (var i = 0; i < 15 && find.text('Dropped corrupted frame — waiting for next...').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pump();
+    }
 
     expect(find.textContaining('TestWin • 960x540'), findsOneWidget);
     expect(find.text('Dropped corrupted frame — waiting for next...'), findsOneWidget);
@@ -1080,7 +1082,7 @@ void main() {
     );
     addTearDown(controller.dispose);
 
-    await controller.pairWithHost(baseUrl: 'http://127.0.0.1:8787', pin: '123456');
+    await controller.pairWithHost(baseUrl: 'http://127.0.0.1:59999', pin: '123456');
     await expectLater(
       controller.uploadAttachments([
         PendingAttachment(
