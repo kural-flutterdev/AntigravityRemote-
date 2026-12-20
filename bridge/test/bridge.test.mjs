@@ -4,12 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { AVAILABLE_MODELS, normalizeModelId } from '../antigravity_client.mjs';
+import { AVAILABLE_MODELS, expandSlashCommand, normalizeModelId } from '../antigravity_client.mjs';
 import { ConfigStore } from '../config.mjs';
 import { generateQrMatrix, generateQrSvg } from '../qr_svg.mjs';
 import { resolvePythonCommand } from '../screen_manager.mjs';
 import { createBridgeRuntime } from '../server.mjs';
 import { TranscriptStore, extractUserRequestText, parseTranscriptLines } from '../transcript_watcher.mjs';
+import { WsClient } from '../ws_server.mjs';
 
 test('extractUserRequestText strips wrapper tags cleanly', () => {
   const raw = '<USER_REQUEST>\nBuild a Flutter app\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>';
@@ -647,5 +648,183 @@ test('Bridge serves /app/ fallback when unbuilt, serves static web app when buil
   } finally {
     await rtBuilt.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseTranscriptLines caps oversized paired tool output and WsClient.sendBinary applies backpressure', () => {
+  const huge = 'x'.repeat(25000);
+  const lines = [
+    JSON.stringify({ step_index: 0, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: {} }] }),
+    JSON.stringify({ step_index: 1, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: huge }),
+  ].join('\n');
+  const parsed = parseTranscriptLines(lines);
+  assert.equal(parsed.timeline.length, 1);
+  assert.ok(parsed.timeline[0].output.length < 16200);
+  assert.ok(parsed.timeline[0].output.includes('[truncated 9000 chars]'));
+
+  const written = [];
+  const fakeSocket = {
+    destroyed: false,
+    writableLength: 600 * 1024,
+    setNoDelay() {},
+    on() {},
+    write(buf) { written.push(buf); },
+    end() {},
+    destroy() {},
+  };
+  const wsClient = new WsClient(fakeSocket);
+  assert.equal(wsClient.sendBinary(Buffer.from([0x53, 0, 0])), false);
+  assert.equal(written.length, 0);
+  fakeSocket.writableLength = 0;
+  assert.equal(wsClient.sendBinary(Buffer.from([0x53, 0, 0])), true);
+  assert.equal(written.length, 1);
+});
+
+test('expandSlashCommand expands /plan, /boost, /goal, /swarm and preserves normal prompts', () => {
+  assert.equal(expandSlashCommand('Summarize current progress.'), 'Summarize current progress.');
+  const planWithTask = expandSlashCommand('/plan Build login flow');
+  assert.ok(planWithTask.startsWith('[Mode: Plan]'));
+  assert.ok(planWithTask.includes('Task: Build login flow'));
+
+  const bareGoal = expandSlashCommand('  /GOAL  ');
+  assert.ok(bareGoal.startsWith('[Mode: Goal'));
+
+  const boostTask = expandSlashCommand('/boost Optimize DB');
+  assert.ok(boostTask.startsWith('[Mode: Boost'));
+  assert.ok(boostTask.includes('Task: Optimize DB'));
+
+  const swarmTask = expandSlashCommand('/swarm Audit modules');
+  assert.ok(swarmTask.startsWith('[Mode: Swarm'));
+  assert.ok(swarmTask.includes('Task: Audit modules'));
+});
+
+test('Bridge upload endpoint saves image & file, serves them back, blocks traversal, and attaches paths to commands', async () => {
+  const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-test-'));
+  const convId = '11111111-2222-3333-4444-555555555555';
+  const sentCalls = [];
+  const fakeAntigravity = {
+    isConnected: true,
+    isSidecarEnvironment: true,
+    statusSummary: { connected: true, sidecarMode: true, hasAgentApiExe: true },
+    async listConversations() {
+      return { conversations: [] };
+    },
+    async createConversation({ prompt, model }) {
+      sentCalls.push({ kind: 'new', prompt, model });
+      return {
+        conversation: {
+          id: convId,
+          annotations: { title: 'Upload Task' },
+          state: { runState: 'RUN_STATE_RUNNING' },
+        },
+      };
+    },
+    async sendMessageToConversation(id, message, opts) {
+      sentCalls.push({ kind: 'continue', id, message, opts });
+      return { ok: true };
+    },
+    listProjects() { return []; },
+    getQueueFor() { return []; },
+    async processQueueIfIdle() { return null; },
+  };
+
+  const config = new ConfigStore(path.join(tmpApp, 'bridge-data'));
+  const runtime = await createBridgeRuntime({
+    port: 0,
+    host: '127.0.0.1',
+    disableDiscovery: true,
+    disableSidecar: true,
+    disableSetupChecks: true,
+    webAppDir: null,
+    appDataDir: tmpApp,
+    antigravity: fakeAntigravity,
+    config,
+  });
+
+  const { port } = await runtime.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  let deviceId = null;
+
+  try {
+    const pairData = await fetch(`${baseUrl}/api/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: config.pairingPin, deviceName: 'Upload Phone', platform: 'android' }),
+    }).then((r) => r.json());
+    deviceId = pairData.device.id;
+    const headers = { Authorization: `Bearer ${pairData.token}` };
+
+    // Unauthenticated upload is rejected
+    const unauth = await fetch(`${baseUrl}/api/uploads?name=test.txt`, {
+      method: 'POST',
+      body: Buffer.from('hello'),
+    });
+    assert.equal(unauth.status, 401);
+
+    // Upload an image and a text file
+    const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imgUpload = await fetch(`${baseUrl}/api/uploads?name=screen%20shot.png`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'image/png' },
+      body: imgBytes,
+    }).then((r) => r.json());
+    assert.equal(imgUpload.ok, true);
+    assert.equal(imgUpload.file.name, 'screen shot.png');
+    assert.equal(imgUpload.file.isImage, true);
+    assert.equal(imgUpload.file.mimeType, 'image/png');
+    assert.ok(fs.existsSync(imgUpload.file.path));
+
+    const txtUpload = await fetch(`${baseUrl}/api/uploads?name=../../notes.txt`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'text/plain' },
+      body: Buffer.from('debug log line 1'),
+    }).then((r) => r.json());
+    assert.equal(txtUpload.ok, true);
+    assert.equal(txtUpload.file.name, 'notes.txt');
+    assert.equal(txtUpload.file.isImage, false);
+
+    // GET /api/uploads/:savedName returns the uploaded bytes
+    const fetchedImg = await fetch(`${baseUrl}${imgUpload.file.url}`, { headers });
+    assert.equal(fetchedImg.status, 200);
+    assert.deepEqual(Buffer.from(await fetchedImg.arrayBuffer()), imgBytes);
+
+    // Traversal on GET /api/uploads is rejected
+    const badGet = await fetch(`${baseUrl}/api/uploads/..%2fbridge-config.json`, { headers });
+    assert.equal(badGet.status, 400);
+
+    // Send command with attachments and empty prompt (auto-generates prompt + attached paths)
+    const cmdRes = await fetch(`${baseUrl}/api/commands`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'continue',
+        conversationId: convId,
+        prompt: '',
+        attachments: [imgUpload.file, txtUpload.file],
+      }),
+    });
+    assert.equal(cmdRes.status, 200);
+    assert.equal(sentCalls.length, 1);
+    assert.equal(sentCalls[0].kind, 'continue');
+    assert.ok(sentCalls[0].message.includes('Please inspect the attached file(s).'));
+    assert.ok(sentCalls[0].message.includes('[Attached from phone]'));
+    assert.ok(sentCalls[0].message.includes(imgUpload.file.path));
+    assert.ok(sentCalls[0].message.includes(txtUpload.file.path));
+
+    // Reject forged/missing attachment references
+    const badCmd = await fetch(`${baseUrl}/api/commands`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'new',
+        prompt: 'Inspect',
+        attachments: [{ savedName: '../bridge-config.json', name: 'bridge-config.json' }],
+      }),
+    });
+    assert.equal(badCmd.status, 500);
+  } finally {
+    if (deviceId) config.revokeDevice(deviceId);
+    await runtime.stop();
+    fs.rmSync(tmpApp, { recursive: true, force: true });
   }
 });

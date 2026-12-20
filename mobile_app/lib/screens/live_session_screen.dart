@@ -26,6 +26,7 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
   final _scrollCtrl = ScrollController();
   int _subTab = 0; // 0 = Feed, 1 = Artifacts
   int _lastStepCount = 0;
+  String? _lastConvId;
   bool _autoStick = true;
 
   @override
@@ -44,10 +45,15 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
     super.dispose();
   }
 
-  void _scrollToBottom() {
-    if (!_scrollCtrl.hasClients) return;
+  void _scrollToBottom({bool instant = false}) {
+    if (!mounted || !_scrollCtrl.hasClients) return;
+    final max = _scrollCtrl.position.maxScrollExtent;
+    if (instant) {
+      _scrollCtrl.jumpTo(max);
+      return;
+    }
     _scrollCtrl.animateTo(
-      _scrollCtrl.position.maxScrollExtent,
+      max,
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOut,
     );
@@ -108,12 +114,14 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
           appBar: AppBar(title: Text(item.name)),
           body: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
-            child: item.name.endsWith('.md')
-                ? MarkdownBody(data: text, selectable: true)
-                : SelectableText(
-                    text,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
-                  ),
+            child: SelectionArea(
+              child: item.name.endsWith('.md')
+                  ? MarkdownBody(data: text, selectable: false)
+                  : Text(
+                      text,
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                    ),
+            ),
           ),
         ),
       ),
@@ -123,25 +131,40 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final cs = context.cs;
-    final g = context.google;
-    final conv = c.selectedConversation;
-    final steps = c.timeline;
-    final isRunning = c.selectedRunState == 'RUN_STATE_RUNNING' || (conv?.isRunning ?? false);
-    final convProjectName = _projectNameFor(conv?.projectId, conv?.projectName);
-    final projColor = convProjectName == 'Global'
-        ? cs.primary
-        : projectAccentColor(convProjectName, brightness: Theme.of(context).brightness);
-
-    if (steps.length != _lastStepCount) {
-      _lastStepCount = steps.length;
-      if (_autoStick && _subTab == 0) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
-      }
-    }
-
     return Column(
       children: [
+        Expanded(
+          child: ListenableBuilder(
+            listenable: c,
+            builder: (context, _) {
+              final cs = context.cs;
+              final g = context.google;
+              final conv = c.selectedConversation;
+              final steps = c.timeline;
+              final isRunning = c.selectedRunState == 'RUN_STATE_RUNNING' || (conv?.isRunning ?? false);
+              final convProjectName = _projectNameFor(conv?.projectId, conv?.projectName);
+              final projColor = convProjectName == 'Global'
+                  ? cs.primary
+                  : projectAccentColor(convProjectName, brightness: Theme.of(context).brightness);
+
+              final convChanged = c.selectedConversationId != _lastConvId;
+              if (convChanged) {
+                _lastConvId = c.selectedConversationId;
+                _lastStepCount = 0;
+                _autoStick = true;
+              }
+              if (steps.length != _lastStepCount) {
+                final isInitialLoad = _lastStepCount == 0 && steps.isNotEmpty;
+                _lastStepCount = steps.length;
+                if (_autoStick && _subTab == 0) {
+                  WidgetsBinding.instance.addPostFrameCallback(
+                    (_) => _scrollToBottom(instant: isInitialLoad),
+                  );
+                }
+              }
+
+              return Column(
+                children: [
         // Clean Google tonal session bar (2 compact rows so 360px screens never overflow)
         Container(
           margin: const EdgeInsets.fromLTRB(12, 4, 12, 6),
@@ -332,12 +355,19 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
                     )
                   : Stack(
                       children: [
-                        ListView.separated(
-                          controller: _scrollCtrl,
-                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
-                          itemCount: steps.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 10),
-                          itemBuilder: (_, idx) => TimelineCard(step: steps[idx]),
+                        SelectionArea(
+                          child: ListView.separated(
+                            controller: _scrollCtrl,
+                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
+                            itemCount: steps.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 10),
+                            itemBuilder: (_, idx) => RepaintBoundary(
+                              child: TimelineCard(
+                                key: ValueKey(steps[idx].id),
+                                step: steps[idx],
+                              ),
+                            ),
+                          ),
                         ),
                         if (isRunning)
                           Positioned(
@@ -388,6 +418,11 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
                         );
                       },
                     )),
+        ),
+                ],
+              );
+            },
+          ),
         ),
 
         // Gemini-style floating composer

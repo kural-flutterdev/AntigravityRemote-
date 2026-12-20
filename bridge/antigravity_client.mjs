@@ -78,6 +78,44 @@ export function normalizeModelId(modelId) {
   return LEGACY_MODEL_ALIASES[clean] || clean;
 }
 
+const SLASH_COMMAND_PROMPTS = {
+  plan: {
+    withTask: (task) =>
+      `[Mode: Plan]\nCarefully inspect the relevant code and design a clear, step-by-step implementation plan before making edits. Identify affected files, edge cases, and verification steps.\n\nTask: ${task}`,
+    bare: () =>
+      '[Mode: Plan]\nReview the current conversation and workspace state, then present a clear, step-by-step plan before making any edits.',
+  },
+  boost: {
+    withTask: (task) =>
+      `[Mode: Boost — Deep Thinking & Rigorous Verification]\nApproach this with deep technical analysis: evaluate edge cases and trade-offs, plan carefully, implement cleanly, and rigorously verify everything with tests and checks.\n\nTask: ${task}`,
+    bare: () =>
+      '[Mode: Boost — Deep Thinking & Rigorous Verification]\nApply deep analysis, double-check edge cases, and rigorously verify the current task with tests and checks.',
+  },
+  goal: {
+    withTask: (task) =>
+      `[Mode: Goal — Autonomous End-to-End Execution]\nTreat this as a complete end-to-end goal. Plan, implement, run tests/checks, fix any issues you uncover, and do not stop until the goal is fully achieved and verified.\n\nGoal: ${task}`,
+    bare: () =>
+      '[Mode: Goal — Autonomous End-to-End Execution]\nContinue driving the current task end-to-end: implement remaining steps, run tests/checks, fix any failures, and verify completion.',
+  },
+  swarm: {
+    withTask: (task) =>
+      `[Mode: Swarm — Parallel Multi-Agent Coordination]\nBreak this task into independent workstreams or review angles, coordinate parallel subagents/workers where helpful, and synthesize a unified, verified result.\n\nTask: ${task}`,
+    bare: () =>
+      '[Mode: Swarm — Parallel Multi-Agent Coordination]\nBreak the current task into independent workstreams, run parallel investigation/verification where helpful, and synthesize the results.',
+  },
+};
+
+export function expandSlashCommand(rawPrompt) {
+  const trimmed = String(rawPrompt || '').trim();
+  const match = trimmed.match(/^\/(plan|boost|goal|swarm)(?:\s+([\s\S]*))?$/i);
+  if (!match) return trimmed;
+  const cmd = match[1].toLowerCase();
+  const rest = (match[2] || '').trim();
+  const handler = SLASH_COMMAND_PROMPTS[cmd];
+  if (!handler) return trimmed;
+  return rest ? handler.withTask(rest) : handler.bare();
+}
+
 export class AntigravityClient {
   #lsAddress;
   #csrfToken;
@@ -310,6 +348,17 @@ export class AntigravityClient {
       return await this.#execAgentApi(args, { projectId });
     } catch (err) {
       const msg = String(err?.message || err);
+      if (asUser && /only be used by a sidecar|as-user/i.test(msg)) {
+        try {
+          return await this.#execAgentApi(['send-message', conversationId, cleanMsg], { projectId });
+        } catch (fallbackErr) {
+          const fallbackMsg = String(fallbackErr?.message || fallbackErr);
+          if (/running|busy|in progress|active turn/i.test(fallbackMsg)) {
+            return this.enqueueFollowUp(conversationId, cleanMsg, { model, projectId });
+          }
+          throw fallbackErr;
+        }
+      }
       if (asUser && /running|busy|in progress|active turn/i.test(msg)) {
         return this.enqueueFollowUp(conversationId, cleanMsg, { model, projectId });
       }

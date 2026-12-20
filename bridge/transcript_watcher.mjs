@@ -136,7 +136,11 @@ export function buildTimelineFromSteps(rawSteps) {
       if (pendingToolCalls.length > 0) {
         const target = pendingToolCalls.shift();
         target.status = status;
-        target.output = String(step.content || '');
+        const rawOut = String(step.content || '');
+        const maxToolOut = 16000;
+        target.output = rawOut.length > maxToolOut
+          ? `${rawOut.slice(0, maxToolOut)}\n... [truncated ${rawOut.length - maxToolOut} chars]`
+          : rawOut;
         target.completedAt = createdAt;
       } else if (step.content) {
         timeline.push({

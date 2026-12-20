@@ -117,7 +117,7 @@ export class ScreenStreamManager extends EventEmitter {
     while (this.#buffer.length >= 8) {
       const metaLen = this.#buffer.readUInt32BE(0);
       const jpegLen = this.#buffer.readUInt32BE(4);
-      if (metaLen > 65536 || jpegLen > 20 * 1024 * 1024) {
+      if (metaLen > 65535 || jpegLen > 20 * 1024 * 1024) {
         this.#buffer = Buffer.alloc(0);
         return;
       }

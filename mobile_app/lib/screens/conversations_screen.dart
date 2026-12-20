@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/remote_models.dart';
 import '../services/remote_controller.dart';
 import '../theme/app_theme.dart';
-import '../widgets/project_allocator_sheet.dart';
+import '../widgets/new_task_sheet.dart';
 
 class ConversationsScreen extends StatefulWidget {
   final RemoteController controller;
@@ -39,272 +39,35 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
     }).toList();
   }
 
-  String _projectNameFor(String projectId, [String? preResolved]) {
-    if (preResolved != null && preResolved.isNotEmpty) return preResolved;
-    if (projectId.isEmpty || projectId == 'outside-of-project') return 'Global';
-    for (final p in widget.controller.projects) {
-      if (p.id == projectId) return p.name;
-    }
-    if (RegExp(r'^[0-9a-f-]{20,}$', caseSensitive: false).hasMatch(projectId)) {
-      return 'Workspace';
-    }
-    return projectId;
-  }
+  String _projectNameFor(String projectId, [String? preResolved]) =>
+      resolveProjectName(widget.controller, projectId, preResolved);
 
   Future<void> _showNewTaskSheet() async {
-    final titleCtrl = TextEditingController();
-    final promptCtrl = TextEditingController();
-    var selectedModel = widget.controller.selectedModelId;
-    var selectedProject = widget.controller.selectedProjectId;
-    var launching = false;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          final cs = ctx.cs;
-          final projName = _projectNameFor(selectedProject);
-          final projAccent = projName == 'Global'
-              ? cs.primary
-              : projectAccentColor(projName, brightness: Theme.of(ctx).brightness);
-
-          return Padding(
-            padding: EdgeInsets.fromLTRB(
-              18,
-              0,
-              18,
-              18 + MediaQuery.of(ctx).viewInsets.bottom,
-            ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Launch new task',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w500,
-                      color: cs.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Allocated workspace',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: () async {
-                      final chosen = await ProjectAllocatorSheet.show(
-                        ctx,
-                        controller: widget.controller,
-                        currentProjectId: selectedProject,
-                      );
-                      if (chosen != null) {
-                        setLocal(() => selectedProject = chosen);
-                      }
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainer,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: projAccent.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              projectMonogram(projName),
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                                color: projAccent,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  projName,
-                                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
-                                ),
-                                Text(
-                                  selectedProject == 'outside-of-project'
-                                      ? 'No specific workspace pinned'
-                                      : (widget.controller.projects
-                                              .where((p) => p.id == selectedProject)
-                                              .firstOrNull
-                                              ?.path ??
-                                          selectedProject),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 11.5,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Icon(Icons.swap_horiz_rounded, color: cs.primary),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Model',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  SizedBox(
-                    height: 38,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: widget.controller.models.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 6),
-                      itemBuilder: (_, idx) {
-                        final m = widget.controller.models[idx];
-                        final sel = m.id == selectedModel;
-                        return FilterChip(
-                          label: Text(
-                            m.label.split('(').first.trim(),
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          selected: sel,
-                          showCheckmark: true,
-                          onSelected: (_) => setLocal(() => selectedModel = m.id),
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: titleCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Session title (optional)',
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: promptCtrl,
-                    minLines: 3,
-                    maxLines: 6,
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Command / Prompt',
-                      hintText: 'Tell Antigravity what to build, inspect, or fix...',
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: launching
-                          ? null
-                          : () async {
-                              final prompt = promptCtrl.text.trim();
-                              if (prompt.isEmpty) return;
-                              setLocal(() => launching = true);
-                              widget.controller.setSelectedModel(selectedModel);
-                              widget.controller.setSelectedProject(selectedProject);
-                              try {
-                                await widget.controller.sendCommand(
-                                  prompt: prompt,
-                                  mode: 'new',
-                                  title: titleCtrl.text.trim(),
-                                );
-                                if (ctx.mounted) Navigator.pop(ctx);
-                                widget.onOpenLiveSession();
-                              } catch (e) {
-                                setLocal(() => launching = false);
-                                if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      backgroundColor: context.cs.errorContainer,
-                                      content: Text(
-                                        'Failed: $e',
-                                        style: TextStyle(color: context.cs.onErrorContainer),
-                                      ),
-                                    ),
-                                  );
-                                }
-                              }
-                            },
-                      icon: launching
-                          ? const SizedBox(
-                              width: 17,
-                              height: 17,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.auto_awesome_rounded, size: 18),
-                      label: Text(launching ? 'Dispatching...' : 'Launch in Antigravity'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
+    await showNewTaskSheet(
+      context,
+      controller: widget.controller,
+      onLaunched: widget.onOpenLiveSession,
     );
   }
 
-  Future<void> _renameConversation(AgentConversation c) async {
-    final ctrl = TextEditingController(text: c.title);
-    final nextTitle = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Rename Conversation'),
-        content: TextField(controller: ctrl, autofocus: true),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-    if (nextTitle != null && nextTitle.isNotEmpty) {
-      await widget.controller.updateConversationFlags(c.id, title: nextTitle);
-    }
-  }
+  Future<void> _renameConversation(AgentConversation c) => showRenameConversationDialog(
+        context,
+        controller: widget.controller,
+        conversation: c,
+      );
 
   @override
   Widget build(BuildContext context) {
-    final cs = context.cs;
-    final g = context.google;
-    final items = _filtered();
-    final runningCount =
-        widget.controller.conversations.where((c) => c.isRunning).length;
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final cs = context.cs;
+        final g = context.google;
+        final items = _filtered();
+        final runningCount =
+            widget.controller.conversations.where((c) => c.isRunning).length;
 
-    return Column(
+        return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
@@ -592,6 +355,8 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           ),
         ),
       ],
+    );
+      },
     );
   }
 }

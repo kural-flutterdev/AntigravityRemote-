@@ -1,11 +1,12 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { AVAILABLE_MODELS, AntigravityClient, normalizeModelId } from './antigravity_client.mjs';
-import { ConfigStore, getLanAddresses, resolveAppDataDir } from './config.mjs';
+import { AVAILABLE_MODELS, AntigravityClient, expandSlashCommand, normalizeModelId } from './antigravity_client.mjs';
+import { ConfigStore, DATA_DIR, getLanAddresses, resolveAppDataDir } from './config.mjs';
 import { LanDiscovery } from './discovery.mjs';
 import { generateQrSvg } from './qr_svg.mjs';
 import { ScreenStreamManager, resolvePythonCommand } from './screen_manager.mjs';
@@ -24,7 +25,7 @@ import { acceptWebSocketUpgrade } from './ws_server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const DASHBOARD_HTML = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf-8');
+const DASHBOARD_HTML_PATH = path.join(__dirname, 'public', 'index.html');
 const DEFAULT_APK_DOWNLOAD_URL = 'https://github.com/kural-flutterdev/AntigravityRemote-/raw/main/releases/AntigravityRemote.apk';
 
 const MIME = {
@@ -32,10 +33,18 @@ const MIME = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf',
+  '.csv': 'text/csv; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
@@ -49,6 +58,146 @@ const MIME = {
   '.woff2': 'font/woff2',
   '.map': 'application/json; charset=utf-8',
 };
+
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.heic', '.heif']);
+
+function sanitizeUploadFilename(rawName) {
+  let decoded = String(rawName || '').trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep original if not valid URI encoding
+  }
+  const base = path.basename(decoded.replace(/\\/g, '/'));
+  const cleaned = base
+    .replace(/[\x00-\x1f<>:"/\\|?*]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return 'upload.bin';
+  }
+  if (cleaned.length <= 120) return cleaned;
+  const ext = path.extname(cleaned);
+  const stem = cleaned.slice(0, Math.max(1, 120 - ext.length));
+  return `${stem}${ext}`;
+}
+
+function inferUploadMimeType(filename, headerMime = '') {
+  const ext = path.extname(filename).toLowerCase();
+  if (MIME[ext]) return MIME[ext].split(';')[0];
+  const cleanHeader = String(headerMime || '').split(';')[0].trim().toLowerCase();
+  if (cleanHeader && cleanHeader !== 'application/octet-stream') return cleanHeader;
+  return 'application/octet-stream';
+}
+
+function isImageUpload(filename, mimeType) {
+  const ext = path.extname(filename).toLowerCase();
+  return IMAGE_EXTENSIONS.has(ext) || String(mimeType || '').toLowerCase().startsWith('image/');
+}
+
+function formatByteSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function readBinaryBody(req, maxBytes = MAX_UPLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        settled = true;
+        const err = new Error(`Upload exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+  });
+}
+
+function saveUploadedFile({ uploadsDir, rawName, contentType, buffer }) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  const safeName = sanitizeUploadFilename(rawName);
+  const mimeType = inferUploadMimeType(safeName, contentType);
+  const isImage = isImageUpload(safeName, mimeType);
+  const savedName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeName}`;
+  const targetPath = path.resolve(uploadsDir, savedName);
+  if (!targetPath.startsWith(uploadsDir + path.sep)) {
+    throw new Error('Invalid upload path.');
+  }
+  fs.writeFileSync(targetPath, buffer);
+  return {
+    id: savedName,
+    savedName,
+    name: safeName,
+    path: targetPath,
+    size: buffer.length,
+    mimeType,
+    isImage,
+    url: `/api/uploads/${encodeURIComponent(savedName)}`,
+  };
+}
+
+function resolveUploadedAttachments(uploadsDir, rawAttachments) {
+  if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) return [];
+  const resolved = [];
+  for (const item of rawAttachments) {
+    const rawSaved = String(item?.savedName || item?.id || '').trim();
+    const savedName = path.basename(rawSaved);
+    if (!savedName || savedName === '.' || savedName === '..' || savedName !== rawSaved) {
+      throw new Error('Invalid attachment reference.');
+    }
+    const targetPath = path.resolve(uploadsDir, savedName);
+    if (!targetPath.startsWith(uploadsDir + path.sep) || !fs.existsSync(targetPath)) {
+      throw new Error(`Attachment not found on bridge: ${item?.name || savedName}`);
+    }
+    const stat = fs.statSync(targetPath);
+    if (!stat.isFile()) {
+      throw new Error(`Invalid attachment file: ${item?.name || savedName}`);
+    }
+    const name = sanitizeUploadFilename(item?.name || savedName);
+    const mimeType = inferUploadMimeType(name, item?.mimeType);
+    const isImage = isImageUpload(name, mimeType);
+    resolved.push({
+      savedName,
+      name,
+      path: targetPath,
+      size: stat.size,
+      mimeType,
+      isImage,
+    });
+  }
+  return resolved;
+}
+
+function formatAttachmentPromptBlock(attachments) {
+  const lines = ['[Attached from phone]'];
+  for (const att of attachments) {
+    lines.push(`- ${att.name} (${att.mimeType}, ${formatByteSize(att.size)}): ${att.path}`);
+  }
+  lines.push('Use read_file on the attached file path(s) above to inspect them.');
+  return lines.join('\n');
+}
 
 function resolveWebAppDir(explicitDir = null) {
   const candidates = [
@@ -115,7 +264,7 @@ function buildWebAppNotBuiltHtml(apkDownloadUrl) {
     <h1>Antigravity Remote</h1>
     <p>The browser web app has not been built on this PC yet. On Android, install the ready-to-use APK directly:</p>
     <a class="btn" href="${safeUrl}">Download Android APK</a>
-    <p style="margin-bottom:8px;">Or build the zero-install browser app on your PC (works on Android &amp; iOS):</p>
+    <p style="margin-bottom:8px;">Or build the zero-install browser app on your PC:</p>
     <code>node scripts/setup.mjs --build-web</code>
     <p class="hint">Requires Flutter 3.44+ on the PC. Once built, refresh this page to open the web client.</p>
   </main>
@@ -180,6 +329,7 @@ export async function createBridgeRuntime(options = {}) {
   const antigravity = options.antigravity || new AntigravityClient();
   const transcripts = options.transcripts || new TranscriptStore(options.appDataDir || resolveAppDataDir());
   const screenManager = options.screenManager || new ScreenStreamManager();
+  const uploadsDir = path.resolve(options.uploadsDir || path.join(config.dataDir || DATA_DIR, 'uploads'));
   screenManager.setEnabled(config.allowScreenWatch);
 
   const wsClients = new Set();
@@ -209,16 +359,23 @@ export async function createBridgeRuntime(options = {}) {
       }
       const page1 = await antigravity.listConversations({ pageSize: 100, includeArchived });
       let raw = page1.conversations || [];
-      if (page1.nextPageToken) {
+      let nextToken = page1.nextPageToken;
+      let pageCount = 1;
+      while (nextToken && pageCount < 5 && raw.length < 500) {
         try {
-          const page2 = await antigravity.listConversations({
+          const nextPage = await antigravity.listConversations({
             pageSize: 100,
-            pageToken: page1.nextPageToken,
+            pageToken: nextToken,
             includeArchived,
           });
-          raw = raw.concat(page2.conversations || []);
+          const batch = nextPage.conversations || [];
+          if (batch.length === 0) break;
+          raw = raw.concat(batch);
+          nextToken = nextPage.nextPageToken;
+          pageCount += 1;
         } catch {
-          // Ignore pagination errors on second page
+          // Ignore pagination errors on subsequent pages
+          break;
         }
       }
       if (typeof antigravity.resolveProjectIdsFromConversations === 'function') {
@@ -342,26 +499,38 @@ export async function createBridgeRuntime(options = {}) {
 
   async function executePhoneCommand(device, payload) {
     const mode = payload.mode || (payload.conversationId ? 'continue' : 'new');
-    const prompt = String(payload.prompt || '').trim();
+    const rawPrompt = String(payload.prompt || '').trim();
+    const expandedPrompt = mode === 'shell' ? rawPrompt : expandSlashCommand(rawPrompt);
     const model = normalizeModelId(payload.model || config.defaultModel);
     const projectId = payload.projectId;
     const title = payload.title;
-
-    if (!prompt) throw new Error('Command prompt cannot be empty.');
+    const attachments = resolveUploadedAttachments(uploadsDir, payload.attachments);
 
     // Support direct workspace shell command if explicitly prefixed with ! and enabled on PC
     if (mode === 'shell') {
+      if (!expandedPrompt) throw new Error('Command prompt cannot be empty.');
       if (!config.allowWorkspaceExec) {
         throw new Error('Remote shell execution is disabled in PC Bridge settings.');
       }
       const cwd = resolveWorkspacePath(projectId);
-      const out = await execWorkspaceShellCommand(cwd, prompt);
+      const out = await execWorkspaceShellCommand(cwd, expandedPrompt);
       config.appendAudit({
         action: 'shell_exec',
         deviceName: device.name,
-        summary: `[${path.basename(cwd)}] ${prompt}`,
+        summary: `[${path.basename(cwd)}] ${expandedPrompt}`,
       });
       return { mode: 'shell', cwd, ...out };
+    }
+
+    let prompt = expandedPrompt;
+    if (!prompt && attachments.length > 0) {
+      prompt = attachments.every((a) => a.isImage)
+        ? 'Please inspect the attached image(s).'
+        : 'Please inspect the attached file(s).';
+    }
+    if (!prompt) throw new Error('Command prompt cannot be empty.');
+    if (attachments.length > 0) {
+      prompt = `${prompt}\n\n${formatAttachmentPromptBlock(attachments)}`;
     }
 
     if (mode === 'new' || !payload.conversationId) {
@@ -373,6 +542,9 @@ export async function createBridgeRuntime(options = {}) {
         tags: ['remote-mobile'],
       });
       const conv = created.conversation || created;
+      if (!conv?.id) {
+        throw new Error('Antigravity did not return a conversation ID.');
+      }
       config.appendAudit({
         action: 'new_conversation',
         deviceName: device.name,
@@ -530,8 +702,12 @@ export async function createBridgeRuntime(options = {}) {
           return res.end('// standalone loopback mode');
         }
         if (method === 'GET' && (pathname === '/' || pathname === '/dashboard')) {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          return res.end(DASHBOARD_HTML);
+          const dashboardHtml = fs.readFileSync(DASHBOARD_HTML_PATH, 'utf-8');
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          return res.end(dashboardHtml);
         }
         if (method === 'GET' && pathname === '/_admin/state') {
           const forceSetupRefresh = url.searchParams.get('refresh') === '1';
@@ -550,6 +726,16 @@ export async function createBridgeRuntime(options = {}) {
         if (method === 'POST' && pathname === '/_admin/revoke') {
           const body = await readJsonBody(req);
           const revoked = config.revokeDevice(body.deviceId);
+          if (revoked) {
+            for (const client of wsClients) {
+              if (client.meta?.device?.id === body.deviceId) {
+                try {
+                  client.close(4001, 'Device revoked');
+                } catch {}
+                wsClients.delete(client);
+              }
+            }
+          }
           return sendJson(res, 200, { revoked });
         }
         if (method === 'POST' && pathname === '/_admin/adb-reverse') {
@@ -632,6 +818,46 @@ export async function createBridgeRuntime(options = {}) {
           const includeArchived = url.searchParams.get('includeArchived') === 'true';
           const conversations = await buildConversationsList(includeArchived);
           return sendJson(res, 200, { conversations });
+        }
+
+        if (method === 'POST' && pathname === '/api/uploads') {
+          const rawName = url.searchParams.get('name') || req.headers['x-file-name'] || 'upload.bin';
+          const buffer = await readBinaryBody(req, MAX_UPLOAD_BYTES);
+          const file = saveUploadedFile({
+            uploadsDir,
+            rawName,
+            contentType: req.headers['content-type'],
+            buffer,
+          });
+          config.appendAudit({
+            action: 'file_upload',
+            deviceName: device.name,
+            summary: `${file.name} (${formatByteSize(file.size)})`,
+          });
+          return sendJson(res, 200, { ok: true, file });
+        }
+
+        const uploadMatch = pathname.match(/^\/api\/uploads\/([^/]+)$/);
+        if (method === 'GET' && uploadMatch) {
+          let decodedName = '';
+          try {
+            decodedName = decodeURIComponent(uploadMatch[1]);
+          } catch {
+            return sendJson(res, 400, { error: 'Invalid upload filename' });
+          }
+          const savedName = path.basename(decodedName);
+          if (!savedName || savedName !== decodedName || savedName === '.' || savedName === '..') {
+            return sendJson(res, 400, { error: 'Invalid upload filename' });
+          }
+          const targetPath = path.resolve(uploadsDir, savedName);
+          if (!targetPath.startsWith(uploadsDir + path.sep) || !fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+            return sendJson(res, 404, { error: 'Upload not found' });
+          }
+          res.writeHead(200, {
+            'Content-Type': inferUploadMimeType(savedName),
+            'Cache-Control': 'private, max-age=3600',
+          });
+          return fs.createReadStream(targetPath).pipe(res);
         }
 
         if (method === 'POST' && pathname === '/api/commands') {
@@ -762,7 +988,7 @@ export async function createBridgeRuntime(options = {}) {
 
       return sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      return sendJson(res, 500, { error: err?.message || 'Internal server error' });
+      return sendJson(res, err?.statusCode || 500, { error: err?.message || 'Internal server error' });
     }
   });
 

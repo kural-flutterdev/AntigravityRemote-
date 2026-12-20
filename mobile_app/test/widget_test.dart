@@ -4,14 +4,18 @@ import 'dart:typed_data';
 import 'package:antigravity_remote/main.dart';
 import 'package:antigravity_remote/models/remote_models.dart';
 import 'package:antigravity_remote/screens/home_shell.dart';
+import 'package:antigravity_remote/screens/live_session_screen.dart';
 import 'package:antigravity_remote/screens/qr_scanner_screen.dart';
+import 'package:antigravity_remote/screens/screen_watch_screen.dart';
 import 'package:antigravity_remote/screens/workspace_screen.dart';
 import 'package:antigravity_remote/services/bridge_api_client.dart';
 import 'package:antigravity_remote/services/lan_discovery_service.dart';
 import 'package:antigravity_remote/services/remote_controller.dart';
 import 'package:antigravity_remote/theme/app_theme.dart';
 import 'package:antigravity_remote/widgets/command_composer.dart';
+import 'package:antigravity_remote/widgets/new_task_sheet.dart';
 import 'package:antigravity_remote/widgets/project_allocator_sheet.dart';
+import 'package:antigravity_remote/widgets/projects_drawer.dart';
 import 'package:antigravity_remote/widgets/timeline_card.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -85,6 +89,71 @@ class _TestWorkspaceController extends RemoteController {
   @override
   Future<List<WorkspaceEntry>> fetchDirectory(String projectId, {String path = ''}) async {
     return const [];
+  }
+}
+
+class _TestLiveController extends RemoteController {
+  final List<TimelineStep> mockTimeline;
+  final ValueNotifier<ScreenFrame?> mockFrameNotifier = ValueNotifier<ScreenFrame?>(null);
+
+  _TestLiveController(this.mockTimeline) : super(discovery: _NoopLanDiscovery());
+
+  @override
+  List<TimelineStep> get timeline => mockTimeline;
+
+  @override
+  String? get selectedConversationId => 'conv-live';
+
+  @override
+  ValueListenable<ScreenFrame?> get screenFrameListenable => mockFrameNotifier;
+
+  @override
+  ScreenFrame? get latestScreenFrame => mockFrameNotifier.value;
+
+  @override
+  void dispose() {
+    mockFrameNotifier.dispose();
+    super.dispose();
+  }
+}
+
+class _TestCommandController extends RemoteController {
+  final List<Map<String, dynamic>> sentCommands = [];
+  Object? nextError;
+
+  _TestCommandController() : super(discovery: _NoopLanDiscovery());
+
+  @override
+  Future<Map<String, dynamic>> sendCommand({
+    required String prompt,
+    required String mode,
+    String? title,
+    String? conversationId,
+    String? projectId,
+    List<PendingAttachment> attachments = const [],
+  }) async {
+    if (nextError != null) {
+      final err = nextError!;
+      nextError = null;
+      throw err;
+    }
+    sentCommands.add({
+      'prompt': prompt,
+      'mode': mode,
+      'title': title,
+      'conversationId': conversationId,
+      'projectId': projectId,
+      'attachments': attachments,
+    });
+    return {
+      'mode': mode,
+      'conversation': {
+        'id': '11111111-2222-3333-4444-555555555555',
+        'title': title?.isNotEmpty == true ? title : 'Quick Command',
+        'projectId': projectId ?? 'outside-of-project',
+        'runState': 'RUN_STATE_IDLE',
+      },
+    };
   }
 }
 
@@ -565,11 +634,546 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Build Google Material 3 UI'), findsOneWidget);
 
+      await tester.tap(find.text('Screen'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Antigravity Window'), findsOneWidget);
+
       await tester.tap(find.text('Projects'));
       await tester.pumpAndSettle();
       expect(find.text('Projects (1)'), findsOneWidget);
+
+      await tester.tap(find.text('Live'));
+      await tester.pumpAndSettle();
     }
 
     controller.dispose();
+  });
+
+  testWidgets('LiveSessionScreen uses a single SelectionArea with no per-card EditableText widgets', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final steps = List<TimelineStep>.generate(
+      12,
+      (i) => TimelineStep(
+        id: 'step-$i',
+        stepIndex: i,
+        kind: i % 3 == 0 ? 'user' : (i % 3 == 1 ? 'tool' : 'assistant'),
+        status: 'DONE',
+        name: 'run_command',
+        args: const {'CommandLine': 'echo hi'},
+        output: 'line 1\nline 2',
+        model: 'Gemini 4',
+        text: i % 3 == 0
+            ? 'Prompt $i'
+            : 'Paragraph one for step $i.\n\n- Bullet A\n- Bullet B\n\n`inline code`',
+      ),
+    );
+    final controller = _TestLiveController(steps);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LiveSessionScreen(
+            controller: controller,
+            onOpenScreenWatch: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SelectionArea), findsOneWidget);
+    // Only the CommandComposer TextField should create an EditableText — zero inside TimelineCards.
+    expect(find.byType(EditableText), findsOneWidget);
+    // Initial load jumps straight to the bottom so the latest user prompt is visible.
+    expect(find.text('Prompt 9'), findsOneWidget);
+  });
+
+  testWidgets('ScreenWatchScreen isolates frame updates and tolerates corrupt frames', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = _TestLiveController(const []);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScreenWatchScreen(
+            controller: controller,
+            isVisible: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Connecting live Antigravity display stream...'), findsOneWidget);
+    final composerStateBefore = tester.state(find.byType(CommandComposer));
+
+    controller.mockFrameNotifier.value = ScreenFrame(
+      jpegBytes: Uint8List.fromList([0x00, 0x01, 0x02, 0x03]),
+      width: 960,
+      height: 540,
+      target: 'antigravity',
+      windowTitle: 'TestWin',
+      fallback: false,
+      ts: 123,
+    );
+    // Pump once to mount the Image widget and start decoding, wait for the codec
+    // failure in real async zone, then pump to render errorBuilder.
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pump();
+
+    expect(find.textContaining('TestWin • 960x540'), findsOneWidget);
+    expect(find.text('Dropped corrupted frame — waiting for next...'), findsOneWidget);
+    expect(tester.state(find.byType(CommandComposer)), same(composerStateBefore));
+  });
+
+  test('formatCompactRelativeTime formats relative durations cleanly', () {
+    final now = DateTime(2026, 12, 19, 12, 0);
+    expect(formatCompactRelativeTime(null, now: now), '');
+    expect(formatCompactRelativeTime(now.subtract(const Duration(seconds: 20)), now: now), 'now');
+    expect(formatCompactRelativeTime(now.subtract(const Duration(minutes: 7)), now: now), '7m');
+    expect(formatCompactRelativeTime(now.subtract(const Duration(hours: 13)), now: now), '13h');
+    expect(formatCompactRelativeTime(now.subtract(const Duration(days: 6)), now: now), '6d');
+    expect(formatCompactRelativeTime(now.subtract(const Duration(days: 62)), now: now), '2mo');
+    expect(formatCompactRelativeTime(now.subtract(const Duration(days: 400)), now: now), '1y');
+  });
+
+  testWidgets('HomeShell menu drawer groups chat history per project with Show More and selection', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final now = DateTime.now();
+    final muscleConvs = List<AgentConversation>.generate(
+      9,
+      (i) => AgentConversation(
+        id: 'mm-$i',
+        title: 'Muscle Chat $i',
+        summary: '',
+        runState: 'RUN_STATE_IDLE',
+        projectId: 'uuid-mm',
+        projectName: 'muscle_metric',
+        updateTime: now.subtract(Duration(days: i + 1)),
+      ),
+    );
+    final controller = _TestWorkspaceController(
+      const [
+        ProjectWorkspace(
+          id: 'uuid-ag',
+          name: 'AntigravityRemote',
+          path: r'D:\AntigravityRemote',
+          exists: true,
+          source: 'antigravity',
+        ),
+        ProjectWorkspace(
+          id: 'uuid-mm',
+          name: 'muscle_metric',
+          path: r'D:\muscle_metric',
+          exists: true,
+          source: 'antigravity',
+        ),
+        ProjectWorkspace(
+          id: 'uuid-empty',
+          name: 'EmptyRepo',
+          path: r'D:\EmptyRepo',
+          exists: true,
+          source: 'antigravity',
+        ),
+      ],
+      mockHost: HostProfile(
+        id: 'host-1',
+        name: 'Workstation-PC',
+        baseUrl: 'http://127.0.0.1:8787',
+        token: 'tok',
+        lastConnectedAt: DateTime(2026),
+      ),
+      mockConvs: [
+        AgentConversation(
+          id: 'ag-1',
+          title: 'Live Screen Breaking Issues',
+          summary: '',
+          runState: 'RUN_STATE_RUNNING',
+          projectId: 'uuid-ag',
+          projectName: 'AntigravityRemote',
+          updateTime: now.subtract(const Duration(minutes: 7)),
+        ),
+        ...muscleConvs,
+      ],
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: HomeShell(controller: controller),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Open the menu slide bar via the AppBar menu button
+    await tester.tap(find.byTooltip('Projects & chat history'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.byType(ProjectsDrawer), findsOneWidget);
+    expect(find.text('AntigravityRemote'), findsWidgets);
+    expect(find.text('Live Screen Breaking Issues'), findsOneWidget);
+    expect(find.text('muscle_metric'), findsOneWidget);
+    expect(find.text('Muscle Chat 0'), findsOneWidget);
+    expect(find.text('Muscle Chat 5'), findsOneWidget);
+    // Items beyond index 5 are hidden until Show 3 More is tapped
+    expect(find.text('Muscle Chat 6'), findsNothing);
+    expect(find.text('Show 3 More'), findsOneWidget);
+
+    await tester.tap(find.text('Show 3 More'));
+    await tester.pump();
+    expect(find.text('Muscle Chat 8'), findsOneWidget);
+    expect(find.text('Show Less'), findsOneWidget);
+
+    // Tapping a conversation selects it and closes the drawer
+    await tester.tap(find.text('Muscle Chat 8'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(controller.selectedConversationId, 'mm-8');
+    expect(find.byType(ProjectsDrawer), findsNothing);
+  });
+
+  testWidgets('showNewTaskSheet disposes TextEditingControllers cleanly after pop animation', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = _TestWorkspaceController(const [
+      ProjectWorkspace(
+        id: 'uuid-ag',
+        name: 'AntigravityRemote',
+        path: r'D:\AntigravityRemote',
+        exists: true,
+        source: 'antigravity',
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () => showNewTaskSheet(
+                  ctx,
+                  controller: controller,
+                  initialProjectId: 'uuid-ag',
+                ),
+                child: const Text('New Task'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('New Task'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Command / Prompt'), 'Inspect drawer');
+    await tester.pump();
+
+    // Dismiss the sheet via Navigator.pop and ensure closing transition frames do not throw
+    Navigator.of(tester.element(find.text('Launch new task'))).pop(false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(find.text('Launch new task'), findsNothing);
+  });
+
+  testWidgets('CommandComposer quick chips apply slash presets cleanly and dispatch Status / Run Tests', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = _TestCommandController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CommandComposer(controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Open quick chips via '+' bottom sheet
+    await tester.tap(find.byTooltip('Add image or file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add to chat'), findsOneWidget);
+    expect(find.text('Image'), findsOneWidget);
+    expect(find.text('File'), findsOneWidget);
+    expect(find.text('Plan'), findsOneWidget);
+    expect(find.text('Boost'), findsOneWidget);
+    expect(find.text('Goal'), findsOneWidget);
+    expect(find.text('Swarm'), findsOneWidget);
+    expect(find.text('Status'), findsOneWidget);
+    expect(find.text('Run Tests'), findsOneWidget);
+
+    // Tapping Plan inserts '/plan ', closes sheet, and focuses input
+    await tester.tap(find.text('Plan'));
+    await tester.pumpAndSettle();
+    expect(find.text('/plan '), findsOneWidget);
+    expect(find.text('Add to chat'), findsNothing);
+
+    // Tapping Boost replaces '/plan ' rather than stacking '/boost /plan '
+    await tester.tap(find.byTooltip('Add image or file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Boost'));
+    await tester.pumpAndSettle();
+    expect(find.text('/boost '), findsOneWidget);
+    expect(find.text('/boost /plan '), findsNothing);
+
+    // Tapping Status dispatches command immediately and closes sheet
+    await tester.tap(find.byTooltip('Add image or file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Status'));
+    await tester.pumpAndSettle();
+    expect(controller.sentCommands.length, 1);
+    expect(controller.sentCommands.first['prompt'], 'Summarize current progress and next steps.');
+
+    // Tapping Run Tests dispatches command immediately
+    await tester.tap(find.byTooltip('Add image or file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Run Tests'));
+    await tester.pumpAndSettle();
+    expect(controller.sentCommands.length, 2);
+    expect(controller.sentCommands.last['prompt'], 'Run the test suite and report any failures.');
+  });
+
+  testWidgets('CommandComposer + icon adds image and file from phone, previews, and dispatches attachments', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = _TestCommandController();
+    addTearDown(controller.dispose);
+
+    // 1x1 transparent PNG
+    final validPng = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+      0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+      0x42, 0x60, 0x82,
+    ]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CommandComposer(
+            controller: controller,
+            onPickImages: () async => [
+              PendingAttachment(
+                name: 'mockup.png',
+                bytes: validPng,
+                mimeType: 'image/png',
+                isImage: true,
+              ),
+            ],
+            onPickFiles: () async => [
+              PendingAttachment(
+                name: 'crash_log.txt',
+                bytes: Uint8List.fromList(utf8.encode('stack trace')),
+                mimeType: 'text/plain',
+                isImage: false,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Tap '+' and pick Image
+    await tester.tap(find.byTooltip('Add image or file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Image'));
+    await tester.pumpAndSettle();
+
+    // Tap '+' and pick File
+    await tester.tap(find.byTooltip('Add image or file'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('File'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('crash_log.txt'), findsOneWidget);
+    expect(find.textContaining('Ask about attached'), findsOneWidget);
+
+    // Send with attachments and no text
+    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.pumpAndSettle();
+
+    expect(controller.sentCommands.length, 1);
+    final sentAttachments = controller.sentCommands.first['attachments'] as List<PendingAttachment>;
+    expect(sentAttachments.length, 2);
+    expect(sentAttachments[0].name, 'mockup.png');
+    expect(sentAttachments[0].isImage, isTrue);
+    expect(sentAttachments[1].name, 'crash_log.txt');
+    expect(sentAttachments[1].isImage, isFalse);
+    // Previews cleared after send
+    expect(find.text('crash_log.txt'), findsNothing);
+  });
+
+  test('BridgeApiClient.uploadFile sends binary body with Bearer token and filename', () async {
+    late http.Request captured;
+    final mockClient = MockClient((req) async {
+      captured = req;
+      return http.Response(
+        jsonEncode({
+          'ok': true,
+          'file': {
+            'id': '123-photo.jpg',
+            'savedName': '123-photo.jpg',
+            'name': 'photo.jpg',
+            'path': r'D:\uploads\123-photo.jpg',
+            'size': 3,
+            'mimeType': 'image/jpeg',
+            'isImage': true,
+            'url': '/api/uploads/123-photo.jpg',
+          },
+        }),
+        200,
+      );
+    });
+    final api = BridgeApiClient(client: mockClient);
+    final res = await api.uploadFile(
+      'http://127.0.0.1:8787',
+      'tok-abc',
+      filename: 'my photo.jpg',
+      bytes: Uint8List.fromList([1, 2, 3]),
+      mimeType: 'image/jpeg',
+    );
+    expect(captured.url.path, '/api/uploads');
+    expect(captured.url.queryParameters['name'], 'my photo.jpg');
+    expect(captured.headers['Authorization'], 'Bearer tok-abc');
+    expect(captured.headers['Content-Type'], 'image/jpeg');
+    expect(captured.bodyBytes, [1, 2, 3]);
+    expect(res['ok'], isTrue);
+  });
+
+  test('RemoteController.uploadAttachments reports clear restart hint when bridge returns 404', () async {
+    SharedPreferences.setMockInitialValues({});
+    final client = MockClient((req) async {
+      if (req.url.path == '/api/pair') {
+        return http.Response(
+          jsonEncode({
+            'token': 'tok-123',
+            'device': {'id': 'dev-1', 'name': 'Phone', 'platform': 'android'},
+            'host': {'deviceName': 'TestPC', 'port': 8787},
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/bootstrap') {
+        return http.Response(jsonEncode({'models': [], 'projects': [], 'conversations': []}), 200);
+      }
+      if (req.url.path == '/api/uploads') {
+        return http.Response(jsonEncode({'error': 'Not found'}), 404);
+      }
+      return http.Response('{}', 404);
+    });
+    final controller = RemoteController(
+      api: BridgeApiClient(client: client),
+      discovery: _NoopLanDiscovery(),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.pairWithHost(baseUrl: 'http://127.0.0.1:8787', pin: '123456');
+    await expectLater(
+      controller.uploadAttachments([
+        PendingAttachment(
+          name: 'test.png',
+          bytes: Uint8List.fromList([1, 2, 3]),
+          mimeType: 'image/png',
+          isImage: true,
+        ),
+      ]),
+      throwsA(
+        isA<BridgeApiException>().having(
+          (e) => e.message,
+          'message',
+          contains('PC Bridge needs a restart'),
+        ),
+      ),
+    );
+  });
+
+  testWidgets('TimelineCard renders user bubble attachments cleanly without raw host path', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TimelineCard(
+            step: TimelineStep(
+              id: 'u-att',
+              stepIndex: 0,
+              kind: 'user',
+              status: 'DONE',
+              text: 'Inspect this screenshot\n\n[Attached from phone]\n'
+                  '- screen.png (image/png, 42.0 KB): D:\\AntigravityRemote\\bridge\\data\\uploads\\123-screen.png\n'
+                  'Use read_file on the attached file path(s) above to inspect them.',
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Inspect this screenshot'), findsOneWidget);
+    expect(find.text('screen.png • image/png, 42.0 KB'), findsOneWidget);
+    expect(find.textContaining('D:\\AntigravityRemote'), findsNothing);
+  });
+
+  testWidgets('showNewTaskSheet launches Global task and displays inline errors inside sheet', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = _TestCommandController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () => showNewTaskSheet(
+                  ctx,
+                  controller: controller,
+                  initialProjectId: 'outside-of-project',
+                ),
+                child: const Text('Open Global Task'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Global Task'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Global'), findsOneWidget);
+    expect(find.text('Gemini 4 Hydrogen (XHigh)'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, 'Session title (optional)'), 'token');
+    await tester.enterText(find.widgetWithText(TextField, 'Command / Prompt'), 'Check token usage');
+    await tester.pump();
+
+    // Verify failure shows inline inside the sheet
+    controller.nextError = BridgeApiException('Device session expired or revoked (401). Please re-pair with your PC.', 401);
+    await tester.ensureVisible(find.text('Launch in Antigravity'));
+    await tester.tap(find.text('Launch in Antigravity'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Device session expired or revoked (401)'), findsOneWidget);
+    expect(find.text('Launch new task'), findsOneWidget);
+
+    // Retry succeeds and dispatches with projectId = outside-of-project
+    await tester.ensureVisible(find.text('Launch in Antigravity'));
+    await tester.tap(find.text('Launch in Antigravity'));
+    await tester.pumpAndSettle();
+    expect(find.text('Launch new task'), findsNothing);
+    expect(controller.sentCommands.length, 1);
+    expect(controller.sentCommands.first['mode'], 'new');
+    expect(controller.sentCommands.first['projectId'], 'outside-of-project');
+    expect(controller.sentCommands.first['title'], 'token');
+    expect(controller.sentCommands.first['prompt'], 'Check token usage');
   });
 }

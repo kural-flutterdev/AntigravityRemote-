@@ -155,6 +155,10 @@ export class ConfigStore {
     return this.#state.discoveryPort;
   }
 
+  get dataDir() {
+    return this.#dataDir;
+  }
+
   get deviceName() {
     return this.#state.deviceName;
   }

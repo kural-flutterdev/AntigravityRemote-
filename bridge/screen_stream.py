@@ -61,6 +61,9 @@ def stdin_listener():
             if cmd.get("stop"):
                 state["running"] = False
                 break
+    # Stop capture loop cleanly if parent process closes stdin
+    with state_lock:
+        state["running"] = False
 
 
 def find_antigravity_window():

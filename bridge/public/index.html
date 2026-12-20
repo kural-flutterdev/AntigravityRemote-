@@ -116,27 +116,6 @@
     }
     .muted { color: var(--muted); font-size: 12px; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; justify-content: center; }
-    .tabs {
-      display: flex;
-      gap: 6px;
-      margin-bottom: 10px;
-      background: var(--card-subtle);
-      padding: 4px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-    }
-    .tabs button {
-      flex: 1;
-      padding: 6px 8px;
-      border: none;
-      background: transparent;
-      color: var(--muted);
-      border-radius: 6px;
-    }
-    .tabs button.active {
-      background: #1e293b;
-      color: #fff;
-    }
     button {
       background: #1e293b;
       color: var(--text);
@@ -250,24 +229,14 @@
     </div>
 
     <div class="card">
-      <h2>Step 1 &middot; Get the Phone App</h2>
-      <div class="tabs">
-        <button id="tabApk" class="active" onclick="setAppTab('apk')">Android APK</button>
-        <button id="tabWeb" onclick="setAppTab('web')">Browser (Android / iOS)</button>
-      </div>
-      <div id="appTabApk" class="qr-wrap">
+      <h2>Step 1 &middot; Get the Android App</h2>
+      <div class="qr-wrap">
         <div id="apkQrBox" class="qr-box">Loading QR...</div>
-        <div class="muted">Scan with your phone camera to download the latest APK.</div>
+        <div class="muted">Scan with your Android phone camera to download the latest APK.</div>
         <div class="row">
           <a id="apkDownloadLink" class="link-btn" href="#" target="_blank" rel="noopener">Open APK Link</a>
           <button onclick="copyText(appLinks.apkDownloadUrl, 'APK link copied.')">Copy Link</button>
         </div>
-      </div>
-      <div id="appTabWeb" class="qr-wrap" style="display:none;">
-        <div id="webQrBox" class="qr-box">Loading QR...</div>
-        <div id="webStatusLine" class="muted">Zero-install web client (same Wi-Fi required).</div>
-        <div id="webUrlText" class="mono"></div>
-        <div id="webActionRow" class="row"></div>
       </div>
 
       <h2 style="margin-top:16px;">Setup Checklist</h2>
@@ -310,9 +279,7 @@
     let lastQrPayload = null;
     let lastQrSvg = '';
     let lastApkQrSvg = '';
-    let lastWebQrSvg = '';
-    let appLinks = { apkDownloadUrl: '', webAppUrl: '', webAppBuilt: false };
-    let activeAppTab = 'apk';
+    let appLinks = { apkDownloadUrl: '' };
 
     function setToast(msg) {
       document.getElementById('toast').textContent = msg || '';
@@ -339,14 +306,6 @@
         }
       } catch (_) {}
       window.prompt('Copy value:', text);
-    }
-
-    function setAppTab(tab) {
-      activeAppTab = tab === 'web' ? 'web' : 'apk';
-      document.getElementById('tabApk').className = activeAppTab === 'apk' ? 'active' : '';
-      document.getElementById('tabWeb').className = activeAppTab === 'web' ? 'active' : '';
-      document.getElementById('appTabApk').style.display = activeAppTab === 'apk' ? 'flex' : 'none';
-      document.getElementById('appTabWeb').style.display = activeAppTab === 'web' ? 'flex' : 'none';
     }
 
     function renderChecklist(setup, settings) {
@@ -404,13 +363,15 @@
 
       // 5. Browser Web App
       const web = setup.webApp || {};
-      items.push({
-        label: 'Mobile Web App (/app/)',
-        badge: web.built ? 'Built' : 'Not Built',
-        level: web.built ? 'ok' : 'muted',
-        tip: web.built ? 'Open on Android or iPhone without installing an APK.' : 'Optional zero-install browser client (requires Flutter).',
-        cmd: web.built ? '' : 'node scripts/setup.mjs --build-web',
-      });
+      if (web.built) {
+        items.push({
+          label: 'Mobile Web App (/app/)',
+          badge: 'Built',
+          level: 'ok',
+          tip: 'Optional browser client served on your local network.',
+          cmd: '',
+        });
+      }
 
       box.innerHTML = items.map((it) => {
         const badgeCls = it.level === 'ok' ? 'badge' : (it.level === 'warn' ? 'badge warn' : 'badge muted');
@@ -467,21 +428,6 @@
           if (appLinks.apkQrSvg && appLinks.apkQrSvg !== lastApkQrSvg) {
             lastApkQrSvg = appLinks.apkQrSvg;
             document.getElementById('apkQrBox').innerHTML = appLinks.apkQrSvg;
-          }
-          if (appLinks.webAppQrSvg && appLinks.webAppQrSvg !== lastWebQrSvg) {
-            lastWebQrSvg = appLinks.webAppQrSvg;
-            document.getElementById('webQrBox').innerHTML = appLinks.webAppQrSvg;
-          }
-          document.getElementById('webUrlText').textContent = appLinks.webAppUrl || '';
-          const webLine = document.getElementById('webStatusLine');
-          const webRow = document.getElementById('webActionRow');
-          if (appLinks.webAppBuilt) {
-            webLine.textContent = 'Ready — scan with any phone camera to open without installing an APK.';
-            webRow.innerHTML = `<a class="link-btn" href="${escapeHtml(appLinks.webAppUrl)}" target="_blank" rel="noopener">Open Web App</a><button data-copy="${escapeHtml(appLinks.webAppUrl)}" onclick="copyText(this.dataset.copy, 'Web App URL copied.')">Copy URL</button>`;
-          } else {
-            webLine.textContent = 'Not built yet — opening this link offers the Android APK fallback.';
-            const buildCmd = 'node scripts/setup.mjs --build-web';
-            webRow.innerHTML = `<button data-copy="${buildCmd}" onclick="copyText(this.dataset.copy, 'Build command copied.')">Copy Build Command</button>`;
           }
         }
 

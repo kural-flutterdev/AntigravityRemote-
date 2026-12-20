@@ -458,3 +458,93 @@ class SystemTelemetry {
     );
   }
 }
+
+class PendingAttachment {
+  final String name;
+  final Uint8List bytes;
+  final String mimeType;
+  final bool isImage;
+
+  const PendingAttachment({
+    required this.name,
+    required this.bytes,
+    required this.mimeType,
+    required this.isImage,
+  });
+
+  int get size => bytes.length;
+
+  static bool isImageFilename(String filename) {
+    final lower = filename.toLowerCase();
+    return lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.bmp') ||
+        lower.endsWith('.heic') ||
+        lower.endsWith('.heif');
+  }
+
+  static String inferMimeType(String filename, {bool? isImageHint}) {
+    final lower = filename.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.bmp')) return 'image/bmp';
+    if (lower.endsWith('.heic')) return 'image/heic';
+    if (lower.endsWith('.heif')) return 'image/heif';
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.json')) return 'application/json';
+    if (lower.endsWith('.md')) return 'text/markdown';
+    if (lower.endsWith('.txt') || lower.endsWith('.log')) return 'text/plain';
+    if (lower.endsWith('.csv')) return 'text/csv';
+    if (isImageHint == true) return 'image/jpeg';
+    return 'application/octet-stream';
+  }
+}
+
+class UploadedAttachment {
+  final String id;
+  final String savedName;
+  final String name;
+  final String path;
+  final int size;
+  final String mimeType;
+  final bool isImage;
+  final String url;
+
+  const UploadedAttachment({
+    required this.id,
+    required this.savedName,
+    required this.name,
+    required this.path,
+    required this.size,
+    required this.mimeType,
+    required this.isImage,
+    required this.url,
+  });
+
+  factory UploadedAttachment.fromJson(Map<String, dynamic> json) {
+    return UploadedAttachment(
+      id: json['id']?.toString() ?? json['savedName']?.toString() ?? '',
+      savedName: json['savedName']?.toString() ?? json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'file',
+      path: json['path']?.toString() ?? '',
+      size: int.tryParse(json['size']?.toString() ?? '') ?? 0,
+      mimeType: json['mimeType']?.toString() ?? 'application/octet-stream',
+      isImage: json['isImage'] == true,
+      url: json['url']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'savedName': savedName,
+        'name': name,
+        'mimeType': mimeType,
+        'size': size,
+        'isImage': isImage,
+      };
+}

@@ -61,11 +61,17 @@ export class WsClient extends EventEmitter {
   }
 
   sendBinary(buffer) {
-    if (!this.isOpen) return;
+    if (!this.isOpen) return false;
+    // Drop stale video/binary frames when the TCP send buffer is backed up
+    if (this.#socket.writableLength > 512 * 1024) {
+      return false;
+    }
     try {
       this.#socket.write(encodeFrame(0x2, buffer));
+      return true;
     } catch {
       this.#handleClose();
+      return false;
     }
   }
 

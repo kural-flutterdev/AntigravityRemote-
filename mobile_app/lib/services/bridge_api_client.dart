@@ -182,6 +182,29 @@ class BridgeApiClient {
     return _decodeResponse(res);
   }
 
+  Future<Map<String, dynamic>> uploadFile(
+    String baseUrl,
+    String token, {
+    required String filename,
+    required Uint8List bytes,
+    String? mimeType,
+  }) async {
+    final encodedName = Uri.encodeQueryComponent(filename);
+    final uri = Uri.parse('$baseUrl/api/uploads?name=$encodedName');
+    final res = await _client
+        .post(
+          uri,
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': mimeType ?? 'application/octet-stream',
+            'X-File-Name': encodedName,
+          },
+          body: bytes,
+        )
+        .timeout(const Duration(seconds: 60));
+    return _decodeResponse(res);
+  }
+
   Future<Map<String, dynamic>> patchJson(
     String baseUrl,
     String token,

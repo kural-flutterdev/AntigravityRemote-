@@ -51,8 +51,35 @@ class _TimelineCardState extends State<TimelineCard> {
     }
   }
 
+  ({String message, List<({String name, String meta, bool isImage})> attachments}) _parseUserBubble(String raw) {
+    const marker = '[Attached from phone]';
+    final idx = raw.indexOf(marker);
+    if (idx == -1) {
+      return (message: raw, attachments: const []);
+    }
+    final before = raw.substring(0, idx).trim();
+    final block = raw.substring(idx + marker.length);
+    final items = <({String name, String meta, bool isImage})>[];
+    for (final line in block.split('\n')) {
+      final trimmed = line.trim();
+      if (!trimmed.startsWith('- ')) continue;
+      final rest = trimmed.substring(2);
+      final parenMatch = RegExp(r'^(.+?)\s+\(([^)]+)\):\s+.+$').firstMatch(rest);
+      if (parenMatch != null) {
+        final name = parenMatch.group(1)!.trim();
+        final meta = parenMatch.group(2)!.trim();
+        final isImage = meta.startsWith('image/') || PendingAttachment.isImageFilename(name);
+        items.add((name: name, meta: meta, isImage: isImage));
+      } else {
+        items.add((name: rest, meta: '', isImage: PendingAttachment.isImageFilename(rest)));
+      }
+    }
+    return (message: before, attachments: items);
+  }
+
   Widget _buildUserBubble(BuildContext context, TimelineStep s) {
     final cs = context.cs;
+    final parsed = _parseUserBubble(s.text ?? '');
     return Align(
       alignment: Alignment.centerRight,
       child: Container(
@@ -67,13 +94,60 @@ class _TimelineCardState extends State<TimelineCard> {
             bottomRight: Radius.circular(6),
           ),
         ),
-        child: SelectableText(
-          s.text ?? '',
-          style: TextStyle(
-            fontSize: 14.5,
-            height: 1.42,
-            color: cs.onPrimaryContainer,
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (parsed.message.isNotEmpty)
+              Text(
+                parsed.message,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  height: 1.42,
+                  color: cs.onPrimaryContainer,
+                ),
+              ),
+            if (parsed.attachments.isNotEmpty) ...[
+              if (parsed.message.isNotEmpty) const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final att in parsed.attachments)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: cs.surface.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            att.isImage ? Icons.image_outlined : Icons.attach_file_rounded,
+                            size: 14,
+                            color: cs.primary,
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              att.meta.isNotEmpty ? '${att.name} • ${att.meta}' : att.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
         ),
       ),
     );
@@ -134,7 +208,7 @@ class _TimelineCardState extends State<TimelineCard> {
                 ),
               ] else if (_expanded) ...[
                 const SizedBox(height: 8),
-                SelectableText(
+                Text(
                   text,
                   style: TextStyle(fontSize: 12.5, height: 1.48, color: cs.onSurfaceVariant),
                 ),
@@ -247,7 +321,7 @@ class _TimelineCardState extends State<TimelineCard> {
                       color: g.codeBg,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: SelectableText(
+                    child: Text(
                       const JsonEncoder.withIndent('  ').convert(s.args),
                       style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
                     ),
@@ -269,7 +343,7 @@ class _TimelineCardState extends State<TimelineCard> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: SingleChildScrollView(
-                      child: SelectableText(
+                      child: Text(
                         s.output!,
                         style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
                       ),
@@ -346,7 +420,7 @@ class _TimelineCardState extends State<TimelineCard> {
             const SizedBox(height: 10),
             MarkdownBody(
               data: text,
-              selectable: true,
+              selectable: false,
               styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
                 p: TextStyle(fontSize: 14.5, height: 1.5, color: cs.onSurface),
                 code: TextStyle(
@@ -387,7 +461,7 @@ class _TimelineCardState extends State<TimelineCard> {
           Icon(icon, size: 18, color: fg),
           const SizedBox(width: 10),
           Expanded(
-            child: SelectableText(
+            child: Text(
               text,
               maxLines: 6,
               style: TextStyle(fontSize: 12.5, color: context.cs.onSurface),

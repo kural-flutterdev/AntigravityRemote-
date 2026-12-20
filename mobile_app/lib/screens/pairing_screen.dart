@@ -190,13 +190,16 @@ class _PairingScreenState extends State<PairingScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final cs = context.cs;
-    final g = context.google;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final discovered = c.discoveredHosts;
-    final saved = c.savedHosts;
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final cs = context.cs;
+        final g = context.google;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final discovered = c.discoveredHosts;
+        final saved = c.savedHosts;
 
-    return Scaffold(
+        return Scaffold(
       appBar: AppBar(
         toolbarHeight: 64,
         titleSpacing: 16,
@@ -363,7 +366,7 @@ class _PairingScreenState extends State<PairingScreen> {
                         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                       ),
                       subtitle: Text(
-                        '${d.hosts.join(", ")}:${d.port} • ${d.sidecarConnected ? "Sidecar ready" : "Standalone"}',
+                        '${d.hosts.join(", ")}:${d.port} • ${d.sidecarConnected ? "IDE Ready" : "Local Mode"}',
                         style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                       ),
                       trailing: FilledButton.tonal(
@@ -544,6 +547,8 @@ class _PairingScreenState extends State<PairingScreen> {
           ),
         ],
       ),
+    );
+      },
     );
   }
 }

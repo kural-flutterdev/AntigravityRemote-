@@ -319,7 +319,7 @@ async function main() {
 
     // 5. Optional Flutter Web build (zero-install browser app served at /app/)
     if (checks.flutter.available && (buildWebFlag || (!assumeYes && interactive && !checks.webBuilt))) {
-      const doWeb = buildWebFlag || await askYesNo(rl, 'Build the zero-install Browser Web App (served at /app/ for Android & iOS)?', false);
+      const doWeb = buildWebFlag || await askYesNo(rl, 'Build the zero-install Browser Web App (served at /app/)?', false);
       if (doWeb) {
         console.log('\n[+] Building Flutter Web App (--base-href /app/) ...');
         const pubRes = runCommand('flutter', ['pub', 'get'], { cwd: MOBILE_DIR, shell: true });

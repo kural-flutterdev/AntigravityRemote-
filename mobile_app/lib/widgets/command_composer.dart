@@ -1,4 +1,8 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import '../models/remote_models.dart';
 import '../services/remote_controller.dart';
 import '../theme/app_theme.dart';
 import 'project_allocator_sheet.dart';
@@ -7,12 +11,18 @@ class CommandComposer extends StatefulWidget {
   final RemoteController controller;
   final bool forceNewMode;
   final VoidCallback? onCommandSent;
+  final Future<List<PendingAttachment>> Function()? onPickImages;
+  final Future<PendingAttachment?> Function()? onTakePhoto;
+  final Future<List<PendingAttachment>> Function()? onPickFiles;
 
   const CommandComposer({
     super.key,
     required this.controller,
     this.forceNewMode = false,
     this.onCommandSent,
+    this.onPickImages,
+    this.onTakePhoto,
+    this.onPickFiles,
   });
 
   @override
@@ -20,10 +30,15 @@ class CommandComposer extends StatefulWidget {
 }
 
 class _CommandComposerState extends State<CommandComposer> {
+  static const int _maxUploadBytes = 25 * 1024 * 1024;
+
   final _textController = TextEditingController();
+  final _focusNode = FocusNode();
+  final _imagePicker = ImagePicker();
   late String _mode; // 'continue', 'new', 'shell'
   String? _lastTrackedConvId;
-  bool _showPresets = false;
+  String _lastUiSignature = '';
+  final List<PendingAttachment> _attachments = [];
 
   static const _quickChips = [
     ('/plan ', 'Plan', Icons.architecture),
@@ -34,6 +49,22 @@ class _CommandComposerState extends State<CommandComposer> {
     ('Run the test suite and report any failures.', 'Run Tests', Icons.science_outlined),
   ];
 
+  String _computeUiSignature() {
+    final c = widget.controller;
+    return [
+      c.selectedConversationId ?? '',
+      c.selectedConversation?.title ?? '',
+      c.selectedModelId,
+      c.selectedProjectId,
+      c.allowWorkspaceExec ? '1' : '0',
+      c.sendingCommand ? '1' : '0',
+      c.models.length,
+      c.projects.length,
+      _projectShortLabel(),
+      _modelShortLabel(),
+    ].join('|');
+  }
+
   @override
   void initState() {
     super.initState();
@@ -41,6 +72,7 @@ class _CommandComposerState extends State<CommandComposer> {
     _mode = widget.forceNewMode || _lastTrackedConvId == null
         ? 'new'
         : 'continue';
+    _lastUiSignature = _computeUiSignature();
     widget.controller.addListener(_onControllerChanged);
   }
 
@@ -52,51 +84,328 @@ class _CommandComposerState extends State<CommandComposer> {
       widget.controller.addListener(_onControllerChanged);
     }
     _syncModeWithSelectedConversation();
+    _lastUiSignature = _computeUiSignature();
   }
 
   void _onControllerChanged() {
     if (!mounted) return;
-    _syncModeWithSelectedConversation();
+    final modeChanged = _syncModeWithSelectedConversation();
+    final nextSig = _computeUiSignature();
+    if (nextSig != _lastUiSignature) {
+      _lastUiSignature = nextSig;
+      if (!modeChanged) {
+        setState(() {});
+      }
+    }
   }
 
-  void _syncModeWithSelectedConversation() {
+  bool _syncModeWithSelectedConversation() {
     final currentConvId = widget.controller.selectedConversationId;
-    if (currentConvId == _lastTrackedConvId) return;
+    if (currentConvId == _lastTrackedConvId) return false;
     _lastTrackedConvId = currentConvId;
-    if (widget.forceNewMode) return;
+    if (widget.forceNewMode) return false;
 
     final nextMode = currentConvId == null ? 'new' : 'continue';
     if (_mode != nextMode) {
       setState(() => _mode = nextMode);
+      return true;
     }
+    return false;
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
     _textController.dispose();
+    _focusNode.dispose();
     super.dispose();
+  }
+
+  void _applySlashPreset(String prefix) {
+    final existing = _textController.text.replaceFirst(
+      RegExp(r'^/(plan|boost|goal|swarm)\s*', caseSensitive: false),
+      '',
+    );
+    _textController.text = '$prefix$existing';
+    _textController.selection = TextSelection.collapsed(
+      offset: _textController.text.length,
+    );
+    _focusNode.requestFocus();
+  }
+
+  void _showErrorSnack(String message) {
+    if (!mounted) return;
+    final cs = context.cs;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: cs.errorContainer,
+        content: Text(message, style: TextStyle(color: cs.onErrorContainer)),
+      ),
+    );
+  }
+
+  void _addPendingAttachments(List<PendingAttachment> picked) {
+    if (!mounted || picked.isEmpty) return;
+    final accepted = <PendingAttachment>[];
+    final oversized = <String>[];
+    for (final item in picked) {
+      if (item.size > _maxUploadBytes) {
+        oversized.add(item.name);
+      } else {
+        accepted.add(item);
+      }
+    }
+    if (oversized.isNotEmpty) {
+      _showErrorSnack('Skipped file(s) over 25 MB: ${oversized.join(', ')}');
+    }
+    if (accepted.isEmpty) return;
+    setState(() {
+      _attachments.addAll(accepted);
+      if (_mode == 'shell') {
+        _mode = widget.controller.selectedConversationId != null ? 'continue' : 'new';
+      }
+    });
+  }
+
+  Future<void> _handlePickImages() async {
+    try {
+      final List<PendingAttachment> picked;
+      if (widget.onPickImages != null) {
+        picked = await widget.onPickImages!();
+      } else {
+        final files = await _imagePicker.pickMultiImage(imageQuality: 92);
+        picked = [];
+        for (final xf in files) {
+          final bytes = await xf.readAsBytes();
+          final name = xf.name.isNotEmpty ? xf.name : 'image.jpg';
+          picked.add(PendingAttachment(
+            name: name,
+            bytes: bytes,
+            mimeType: PendingAttachment.inferMimeType(name, isImageHint: true),
+            isImage: true,
+          ));
+        }
+      }
+      _addPendingAttachments(picked);
+    } catch (e) {
+      _showErrorSnack('Could not pick image: $e');
+    }
+  }
+
+  Future<void> _handleTakePhoto() async {
+    try {
+      final PendingAttachment? picked;
+      if (widget.onTakePhoto != null) {
+        picked = await widget.onTakePhoto!();
+      } else {
+        final xf = await _imagePicker.pickImage(
+          source: ImageSource.camera,
+          imageQuality: 92,
+        );
+        if (xf == null) {
+          picked = null;
+        } else {
+          final bytes = await xf.readAsBytes();
+          final name = xf.name.isNotEmpty ? xf.name : 'photo.jpg';
+          picked = PendingAttachment(
+            name: name,
+            bytes: bytes,
+            mimeType: PendingAttachment.inferMimeType(name, isImageHint: true),
+            isImage: true,
+          );
+        }
+      }
+      if (picked != null) {
+        _addPendingAttachments([picked]);
+      }
+    } catch (e) {
+      _showErrorSnack('Could not take photo: $e');
+    }
+  }
+
+  Future<void> _handlePickFiles() async {
+    try {
+      final List<PendingAttachment> picked;
+      final oversized = <String>[];
+      if (widget.onPickFiles != null) {
+        picked = await widget.onPickFiles!();
+      } else {
+        final files = await FilePicker.pickFiles();
+        picked = [];
+        for (final f in files) {
+          final name = f.name.isNotEmpty ? f.name : 'file.bin';
+          final knownLength = f.lengthSync() ?? await f.length();
+          if (knownLength != null && knownLength > _maxUploadBytes) {
+            oversized.add(name);
+            continue;
+          }
+          final bytes = await f.readAsBytes();
+          final isImg = PendingAttachment.isImageFilename(name);
+          picked.add(PendingAttachment(
+            name: name,
+            bytes: bytes,
+            mimeType: PendingAttachment.inferMimeType(name, isImageHint: isImg),
+            isImage: isImg,
+          ));
+        }
+      }
+      if (oversized.isNotEmpty) {
+        _showErrorSnack('Skipped file(s) over 25 MB: ${oversized.join(', ')}');
+      }
+      _addPendingAttachments(picked);
+    } catch (e) {
+      _showErrorSnack('Could not pick file: $e');
+    }
+  }
+
+  Future<void> _openAddSheet() async {
+    final showCamera = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) {
+        final cs = ctx.cs;
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Add to chat',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w500,
+                    color: cs.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _AttachmentActionTile(
+                        icon: Icons.photo_library_outlined,
+                        label: 'Image',
+                        subtitle: 'From phone',
+                        color: cs.primary,
+                        bg: cs.primaryContainer,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _handlePickImages();
+                        },
+                      ),
+                    ),
+                    if (showCamera) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _AttachmentActionTile(
+                          icon: Icons.photo_camera_outlined,
+                          label: 'Camera',
+                          subtitle: 'Take photo',
+                          color: cs.tertiary,
+                          bg: cs.tertiaryContainer,
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _handleTakePhoto();
+                          },
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _AttachmentActionTile(
+                        icon: Icons.attach_file_rounded,
+                        label: 'File',
+                        subtitle: 'Any document',
+                        color: cs.secondary,
+                        bg: cs.secondaryContainer,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _handlePickFiles();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Quick prompts',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final (insertText, label, icon) in _quickChips)
+                      ActionChip(
+                        avatar: Icon(icon, size: 15, color: cs.primary),
+                        label: Text(label, style: const TextStyle(fontSize: 12)),
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: const StadiumBorder(),
+                        backgroundColor: cs.surfaceContainer,
+                        side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5)),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          if (insertText.startsWith('/')) {
+                            _applySlashPreset(insertText);
+                          } else {
+                            _textController.text = insertText;
+                            _submit();
+                          }
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _submit() async {
     final text = _textController.text.trim();
-    if (text.isEmpty || widget.controller.sendingCommand) return;
+    if ((text.isEmpty && _attachments.isEmpty) || widget.controller.sendingCommand) return;
 
     final activeConvId = widget.controller.selectedConversationId;
     final effectiveMode = (_mode == 'continue' && activeConvId == null)
         ? 'new'
         : _mode;
 
+    if (effectiveMode == 'shell' && text.isEmpty) {
+      _showErrorSnack('Enter a shell command to run.');
+      return;
+    }
+
+    final attachmentsToSend = effectiveMode == 'shell'
+        ? const <PendingAttachment>[]
+        : List<PendingAttachment>.from(_attachments);
+
     try {
       final res = await widget.controller.sendCommand(
         prompt: text,
         mode: effectiveMode,
         conversationId: effectiveMode == 'continue' ? activeConvId : null,
+        attachments: attachmentsToSend,
       );
       if (!mounted) return;
       _textController.clear();
       setState(() {
-        _showPresets = false;
+        if (effectiveMode != 'shell') {
+          _attachments.clear();
+        }
         if (effectiveMode == 'new' && widget.controller.selectedConversationId != null) {
           _mode = 'continue';
           _lastTrackedConvId = widget.controller.selectedConversationId;
@@ -117,13 +426,7 @@ class _CommandComposerState extends State<CommandComposer> {
       }
     } catch (e) {
       if (!mounted) return;
-      final cs = context.cs;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: cs.errorContainer,
-          content: Text('Command failed: $e', style: TextStyle(color: cs.onErrorContainer)),
-        ),
-      );
+      _showErrorSnack('Command failed: $e');
     }
   }
 
@@ -306,39 +609,6 @@ class _CommandComposerState extends State<CommandComposer> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_showPresets) ...[
-            SizedBox(
-              height: 36,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _quickChips.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 6),
-                itemBuilder: (_, idx) {
-                  final (insertText, label, icon) = _quickChips[idx];
-                  return ActionChip(
-                    avatar: Icon(icon, size: 15, color: cs.primary),
-                    label: Text(label, style: const TextStyle(fontSize: 12)),
-                    shape: const StadiumBorder(),
-                    backgroundColor: cs.surfaceContainer,
-                    side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5)),
-                    onPressed: () {
-                      if (insertText.startsWith('/')) {
-                        _textController.text = '$insertText${_textController.text}';
-                        _textController.selection = TextSelection.fromPosition(
-                          TextPosition(offset: _textController.text.length),
-                        );
-                        setState(() => _showPresets = false);
-                      } else {
-                        _textController.text = insertText;
-                        _submit();
-                      }
-                    },
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 8),
-          ],
           Container(
             padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
             decoration: BoxDecoration(
@@ -408,6 +678,26 @@ class _CommandComposerState extends State<CommandComposer> {
                     ],
                   ),
                 ),
+                if (_attachments.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 64,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _attachments.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (_, idx) {
+                        final att = _attachments[idx];
+                        return _PendingAttachmentChip(
+                          attachment: att,
+                          onRemove: widget.controller.sendingCommand
+                              ? null
+                              : () => setState(() => _attachments.removeAt(idx)),
+                        );
+                      },
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 6),
 
                 // Input row (Gemini borderless center field + circular send)
@@ -415,16 +705,17 @@ class _CommandComposerState extends State<CommandComposer> {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     IconButton(
-                      onPressed: () => setState(() => _showPresets = !_showPresets),
+                      onPressed: widget.controller.sendingCommand ? null : _openAddSheet,
                       icon: Icon(
-                        _showPresets ? Icons.close_rounded : Icons.add_circle_outline_rounded,
-                        color: _showPresets ? cs.primary : cs.onSurfaceVariant,
+                        Icons.add_circle_outline_rounded,
+                        color: _attachments.isNotEmpty ? cs.primary : cs.onSurfaceVariant,
                       ),
-                      tooltip: 'Quick slash prompts',
+                      tooltip: 'Add image or file',
                     ),
                     Expanded(
                       child: TextField(
                         controller: _textController,
+                        focusNode: _focusNode,
                         minLines: 1,
                         maxLines: 4,
                         textInputAction: TextInputAction.send,
@@ -438,31 +729,41 @@ class _CommandComposerState extends State<CommandComposer> {
                           contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
                           hintText: _mode == 'shell'
                               ? 'Run command in $projectName...'
-                              : (_mode == 'new'
-                                  ? 'Start new chat in $projectName...'
-                                  : 'Reply in "$activeTitle"...'),
+                              : (_attachments.isNotEmpty
+                                  ? 'Ask about attached ${_attachments.length == 1 ? 'item' : 'items'}...'
+                                  : (_mode == 'new'
+                                      ? 'Start new chat in $projectName...'
+                                      : 'Reply in "$activeTitle"...')),
                           hintStyle: TextStyle(color: cs.onSurfaceVariant, fontSize: 14.5),
                         ),
                       ),
                     ),
                     const SizedBox(width: 6),
-                    IconButton.filled(
-                      onPressed: widget.controller.sendingCommand ? null : _submit,
-                      style: IconButton.styleFrom(
-                        minimumSize: const Size(42, 42),
-                        backgroundColor: cs.primary,
-                        foregroundColor: cs.onPrimary,
-                      ),
-                      icon: widget.controller.sendingCommand
-                          ? SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: cs.onPrimary,
-                              ),
-                            )
-                          : const Icon(Icons.arrow_upward_rounded, size: 20),
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _textController,
+                      builder: (_, value, _) {
+                        final canSend = !widget.controller.sendingCommand &&
+                            (value.text.trim().isNotEmpty ||
+                                (_mode != 'shell' && _attachments.isNotEmpty));
+                        return IconButton.filled(
+                          onPressed: canSend ? _submit : null,
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(42, 42),
+                            backgroundColor: cs.primary,
+                            foregroundColor: cs.onPrimary,
+                          ),
+                          icon: widget.controller.sendingCommand
+                              ? SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: cs.onPrimary,
+                                  ),
+                                )
+                              : const Icon(Icons.arrow_upward_rounded, size: 20),
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -568,6 +869,226 @@ class _MetaButton extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _AttachmentActionTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String subtitle;
+  final Color color;
+  final Color bg;
+  final VoidCallback onTap;
+
+  const _AttachmentActionTile({
+    required this.icon,
+    required this.label,
+    required this.subtitle,
+    required this.color,
+    required this.bg,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.cs;
+    return Material(
+      color: cs.surfaceContainer,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(icon, color: color, size: 22),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurface,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PendingAttachmentChip extends StatelessWidget {
+  final PendingAttachment attachment;
+  final VoidCallback? onRemove;
+
+  const _PendingAttachmentChip({
+    required this.attachment,
+    required this.onRemove,
+  });
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  IconData _fileIcon(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.pdf')) return Icons.picture_as_pdf_outlined;
+    if (lower.endsWith('.dart') ||
+        lower.endsWith('.js') ||
+        lower.endsWith('.ts') ||
+        lower.endsWith('.py') ||
+        lower.endsWith('.json') ||
+        lower.endsWith('.yaml') ||
+        lower.endsWith('.yml')) {
+      return Icons.code_rounded;
+    }
+    return Icons.insert_drive_file_outlined;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.cs;
+    if (attachment.isImage) {
+      return Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Container(
+            width: 64,
+            height: 64,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
+            ),
+            child: Image.memory(
+              attachment.bytes,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => Icon(
+                Icons.broken_image_outlined,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+          ),
+          if (onRemove != null)
+            Positioned(
+              top: 4,
+              right: 4,
+              child: GestureDetector(
+                onTap: onRemove,
+                child: Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.68),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.close_rounded,
+                    size: 13,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 190),
+      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: cs.secondaryContainer,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              _fileIcon(attachment.name),
+              size: 18,
+              color: cs.onSecondaryContainer,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  attachment.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
+                  ),
+                ),
+                Text(
+                  _formatBytes(attachment.size),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (onRemove != null) ...[
+            const SizedBox(width: 4),
+            InkWell(
+              onTap: onRemove,
+              customBorder: const CircleBorder(),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 15,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

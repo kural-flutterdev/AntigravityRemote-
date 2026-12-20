@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/remote_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/project_allocator_sheet.dart';
+import '../widgets/projects_drawer.dart';
 import 'conversations_screen.dart';
 import 'live_session_screen.dart';
 import 'screen_watch_screen.dart';
@@ -71,36 +72,54 @@ class _HomeShellState extends State<HomeShell> {
     final cs = context.cs;
     final g = context.google;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final host = c.activeHost;
-    final runningCount = c.conversations.where((x) => x.isRunning).length;
-    final allocatedName = _allocatedProjectName(c);
-    final allocatedColor = allocatedName == 'Global'
-        ? cs.primary
-        : projectAccentColor(allocatedName, brightness: Theme.of(context).brightness);
-
-    Color statusColor;
-    String statusText;
-    switch (c.phase) {
-      case ConnectionPhase.connected:
-        statusColor = g.green;
-        statusText = c.sidecarConnected ? 'Sidecar live' : 'Standalone';
-      case ConnectionPhase.connecting:
-      case ConnectionPhase.reconnecting:
-        statusColor = g.yellow;
-        statusText = 'Reconnecting';
-      case ConnectionPhase.disconnected:
-        statusColor = g.red;
-        statusText = 'Offline';
-    }
-
-    final hostInitial = (host?.name.trim().isNotEmpty ?? false)
-        ? host!.name.trim()[0].toUpperCase()
-        : 'P';
 
     return Scaffold(
-      appBar: AppBar(
+      drawer: ProjectsDrawer(
+        controller: c,
+        onSelectConversation: () => setState(() => _tab = 0),
+        onOpenProjectsTab: () => setState(() => _tab = 3),
+      ),
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(64),
+        child: ListenableBuilder(
+          listenable: c,
+          builder: (context, _) {
+            final host = c.activeHost;
+            final runningCount = c.conversations.where((x) => x.isRunning).length;
+            final allocatedName = _allocatedProjectName(c);
+            final allocatedColor = allocatedName == 'Global'
+                ? cs.primary
+                : projectAccentColor(allocatedName, brightness: Theme.of(context).brightness);
+
+            Color statusColor;
+            String statusText;
+            switch (c.phase) {
+              case ConnectionPhase.connected:
+                statusColor = g.green;
+                statusText = c.sidecarConnected ? 'Connected' : 'Local mode';
+              case ConnectionPhase.connecting:
+              case ConnectionPhase.reconnecting:
+                statusColor = g.yellow;
+                statusText = 'Reconnecting';
+              case ConnectionPhase.disconnected:
+                statusColor = g.red;
+                statusText = 'Offline';
+            }
+
+            final hostInitial = (host?.name.trim().isNotEmpty ?? false)
+                ? host!.name.trim()[0].toUpperCase()
+                : 'P';
+
+            return AppBar(
         toolbarHeight: 64,
-        titleSpacing: 14,
+        titleSpacing: 2,
+        leading: Builder(
+          builder: (ctx) => IconButton(
+            icon: const Icon(Icons.menu_rounded),
+            tooltip: 'Projects & chat history',
+            onPressed: () => Scaffold.of(ctx).openDrawer(),
+          ),
+        ),
         title: Row(
           children: [
             Stack(
@@ -244,24 +263,32 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
         ],
+      );
+          },
+        ),
       ),
       body: Column(
         children: [
-          if (c.bannerNotice != null)
-            MaterialBanner(
-              backgroundColor: g.greenContainer,
-              leading: Icon(Icons.check_circle_rounded, color: g.green),
-              content: Text(
-                c.bannerNotice!,
-                style: TextStyle(color: cs.onSurface),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: c.clearBannerNotice,
-                  child: const Text('Dismiss'),
+          ListenableBuilder(
+            listenable: c,
+            builder: (context, _) {
+              if (c.bannerNotice == null) return const SizedBox.shrink();
+              return MaterialBanner(
+                backgroundColor: g.greenContainer,
+                leading: Icon(Icons.check_circle_rounded, color: g.green),
+                content: Text(
+                  c.bannerNotice!,
+                  style: TextStyle(color: cs.onSurface),
                 ),
-              ],
-            ),
+                actions: [
+                  TextButton(
+                    onPressed: c.clearBannerNotice,
+                    child: const Text('Dismiss'),
+                  ),
+                ],
+              );
+            },
+          ),
           Expanded(
             child: IndexedStack(
               index: _tab,
@@ -284,39 +311,45 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (idx) => setState(() => _tab = idx),
-        destinations: [
-          const NavigationDestination(
-            icon: Icon(Icons.auto_awesome_outlined),
-            selectedIcon: Icon(Icons.auto_awesome),
-            label: 'Live',
-          ),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: runningCount > 0,
-              label: Text('$runningCount'),
-              child: const Icon(Icons.chat_bubble_outline_rounded),
-            ),
-            selectedIcon: Badge(
-              isLabelVisible: runningCount > 0,
-              label: Text('$runningCount'),
-              child: const Icon(Icons.chat_bubble_rounded),
-            ),
-            label: 'Chats',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.cast_outlined),
-            selectedIcon: Icon(Icons.cast_connected),
-            label: 'Screen',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.folder_outlined),
-            selectedIcon: Icon(Icons.folder_rounded),
-            label: 'Projects',
-          ),
-        ],
+      bottomNavigationBar: ListenableBuilder(
+        listenable: c,
+        builder: (context, _) {
+          final runningCount = c.conversations.where((x) => x.isRunning).length;
+          return NavigationBar(
+            selectedIndex: _tab,
+            onDestinationSelected: (idx) => setState(() => _tab = idx),
+            destinations: [
+              const NavigationDestination(
+                icon: Icon(Icons.auto_awesome_outlined),
+                selectedIcon: Icon(Icons.auto_awesome),
+                label: 'Live',
+              ),
+              NavigationDestination(
+                icon: Badge(
+                  isLabelVisible: runningCount > 0,
+                  label: Text('$runningCount'),
+                  child: const Icon(Icons.chat_bubble_outline_rounded),
+                ),
+                selectedIcon: Badge(
+                  isLabelVisible: runningCount > 0,
+                  label: Text('$runningCount'),
+                  child: const Icon(Icons.chat_bubble_rounded),
+                ),
+                label: 'Chats',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.cast_outlined),
+                selectedIcon: Icon(Icons.cast_connected),
+                label: 'Screen',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.folder_outlined),
+                selectedIcon: Icon(Icons.folder_rounded),
+                label: 'Projects',
+              ),
+            ],
+          );
+        },
       ),
     );
   }

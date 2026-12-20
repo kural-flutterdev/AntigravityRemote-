@@ -140,34 +140,36 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             appBar: AppBar(title: Text(file.isEmpty ? 'Workspace Diff' : file)),
             body: diff.trim().isEmpty
                 ? const Center(child: Text('No unstaged diff for this file.'))
-                : ListView(
-                    padding: const EdgeInsets.all(12),
-                    children: diff.split('\n').map((line) {
-                      Color color = cs.onSurface;
-                      Color? bg;
-                      if (line.startsWith('+') && !line.startsWith('+++')) {
-                        color = g.green;
-                        bg = g.greenContainer.withValues(alpha: 0.5);
-                      } else if (line.startsWith('-') && !line.startsWith('---')) {
-                        color = g.red;
-                        bg = g.redContainer.withValues(alpha: 0.5);
-                      } else if (line.startsWith('@@')) {
-                        color = g.blue;
-                        bg = g.blueContainer.withValues(alpha: 0.45);
-                      }
-                      return Container(
-                        color: bg,
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        child: SelectableText(
-                          line,
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 11.5,
-                            color: color,
+                : SelectionArea(
+                    child: ListView(
+                      padding: const EdgeInsets.all(12),
+                      children: diff.split('\n').map((line) {
+                        Color color = cs.onSurface;
+                        Color? bg;
+                        if (line.startsWith('+') && !line.startsWith('+++')) {
+                          color = g.green;
+                          bg = g.greenContainer.withValues(alpha: 0.5);
+                        } else if (line.startsWith('-') && !line.startsWith('---')) {
+                          color = g.red;
+                          bg = g.redContainer.withValues(alpha: 0.5);
+                        } else if (line.startsWith('@@')) {
+                          color = g.blue;
+                          bg = g.blueContainer.withValues(alpha: 0.45);
+                        }
+                        return Container(
+                          color: bg,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          child: Text(
+                            line,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11.5,
+                              color: color,
+                            ),
                           ),
-                        ),
-                      );
-                    }).toList(),
+                        );
+                      }).toList(),
+                    ),
                   ),
           );
         },
@@ -203,9 +205,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             ),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(14),
-              child: SelectableText(
-                content,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 12, height: 1.45),
+              child: SelectionArea(
+                child: Text(
+                  content,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12, height: 1.45),
+                ),
               ),
             ),
           ),
@@ -221,16 +225,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final cs = context.cs;
-    final g = context.google;
-    final proj = _activeProject;
-    final tel = c.telemetry;
-    final accent = proj != null
-        ? projectAccentColor(proj.name, brightness: Theme.of(context).brightness)
-        : cs.primary;
-    final isAllocatedDefault = proj != null && c.selectedProjectId == proj.id;
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final cs = context.cs;
+        final g = context.google;
+        final proj = _activeProject;
+        final tel = c.telemetry;
+        final accent = proj != null
+            ? projectAccentColor(proj.name, brightness: Theme.of(context).brightness)
+            : cs.primary;
+        final isAllocatedDefault = proj != null && c.selectedProjectId == proj.id;
 
-    return RefreshIndicator(
+        return RefreshIndicator(
       onRefresh: () async {
         await Future.wait([c.refreshProjects(), c.refreshTelemetry(), _loadProject()]);
       },
@@ -410,6 +417,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           if (_sectionTab == 3) _buildTelemetrySection(c, tel),
         ],
       ),
+    );
+      },
     );
   }
 
@@ -741,7 +750,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        c.sidecarConnected ? 'Sidecar online' : 'Standalone',
+                        c.sidecarConnected ? 'IDE Connected' : 'Local Mode',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,

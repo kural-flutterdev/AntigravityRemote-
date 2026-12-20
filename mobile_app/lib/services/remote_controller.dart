@@ -57,7 +57,7 @@ class RemoteController extends ChangeNotifier {
 
   // Screen watch state
   bool _screenWatchActive = false;
-  ScreenFrame? _latestScreenFrame;
+  final ValueNotifier<ScreenFrame?> _screenFrameNotifier = ValueNotifier<ScreenFrame?>(null);
   String _screenTarget = 'antigravity';
   int _screenFps = 4;
   int _screenWidth = 960;
@@ -116,7 +116,8 @@ class RemoteController extends ChangeNotifier {
   SystemTelemetry? get telemetry => _telemetry;
 
   bool get screenWatchActive => _screenWatchActive;
-  ScreenFrame? get latestScreenFrame => _latestScreenFrame;
+  ScreenFrame? get latestScreenFrame => _screenFrameNotifier.value;
+  ValueListenable<ScreenFrame?> get screenFrameListenable => _screenFrameNotifier;
   String get screenTarget => _screenTarget;
   int get screenFps => _screenFps;
   int get screenWidth => _screenWidth;
@@ -348,7 +349,9 @@ class RemoteController extends ChangeNotifier {
     _activeHost = null;
     _discovery.setPaused(false);
     _screenWatchActive = false;
-    _latestScreenFrame = null;
+    _screenFrameNotifier.value = null;
+    _frameCount = 0;
+    _measuredFps = 0;
     _phase = ConnectionPhase.disconnected;
     _conversations = [];
     _timeline = [];
@@ -494,7 +497,6 @@ class RemoteController extends ChangeNotifier {
   void _handleBinaryFrame(Uint8List bytes) {
     final frame = ScreenFrame.tryDecodeBinary(bytes);
     if (frame == null) return;
-    _latestScreenFrame = frame;
     _frameCount += 1;
     final now = DateTime.now();
     final elapsedMs = now.difference(_fpsWindowStart).inMilliseconds;
@@ -503,7 +505,7 @@ class RemoteController extends ChangeNotifier {
       _frameCount = 0;
       _fpsWindowStart = now;
     }
-    notifyListeners();
+    _screenFrameNotifier.value = frame;
   }
 
   void _handleTextEvent(String raw) {
@@ -610,11 +612,46 @@ class RemoteController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<List<UploadedAttachment>> uploadAttachments(
+    List<PendingAttachment> attachments,
+  ) async {
+    final host = _activeHost;
+    if (host == null) {
+      throw BridgeApiException('Not connected to a PC bridge.');
+    }
+    final uploaded = <UploadedAttachment>[];
+    for (final att in attachments) {
+      final Map<String, dynamic> res;
+      try {
+        res = await _api.uploadFile(
+          host.baseUrl,
+          host.token,
+          filename: att.name,
+          bytes: att.bytes,
+          mimeType: att.mimeType,
+        );
+      } on BridgeApiException catch (e) {
+        if (e.statusCode == 404) {
+          throw BridgeApiException(
+            'PC Bridge needs a restart to enable file uploads (404 on /api/uploads). Reload Antigravity Desktop or restart the bridge.',
+            404,
+          );
+        }
+        rethrow;
+      }
+      final fileMap = res['file'] as Map<String, dynamic>? ?? res;
+      uploaded.add(UploadedAttachment.fromJson(fileMap));
+    }
+    return uploaded;
+  }
+
   Future<Map<String, dynamic>> sendCommand({
     required String prompt,
     required String mode, // 'new', 'continue', 'shell'
     String? title,
     String? conversationId,
+    String? projectId,
+    List<PendingAttachment> attachments = const [],
   }) async {
     final host = _activeHost;
     if (host == null) {
@@ -623,6 +660,9 @@ class RemoteController extends ChangeNotifier {
     _sendingCommand = true;
     notifyListeners();
     try {
+      final uploaded = attachments.isNotEmpty
+          ? await uploadAttachments(attachments)
+          : const <UploadedAttachment>[];
       final targetConvId = conversationId ?? _selectedConversationId;
       final targetConvProjectId = (mode == 'continue')
           ? _conversations
@@ -630,19 +670,34 @@ class RemoteController extends ChangeNotifier {
               .firstOrNull
               ?.projectId
           : null;
-      final effectiveProjectId =
-          (targetConvProjectId != null && targetConvProjectId.isNotEmpty)
+      final rawProjectId = projectId ??
+          ((targetConvProjectId != null && targetConvProjectId.isNotEmpty)
               ? targetConvProjectId
-              : _selectedProjectId;
+              : _selectedProjectId);
+      final effectiveProjectId =
+          rawProjectId.trim().isEmpty ? 'outside-of-project' : rawProjectId.trim();
 
-      final res = await _api.postJson(host.baseUrl, host.token, '/api/commands', {
-        'mode': mode,
-        'prompt': prompt,
-        'model': _selectedModelId,
-        'projectId': effectiveProjectId,
-        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
-        if (mode == 'continue') 'conversationId': targetConvId,
-      });
+      final Map<String, dynamic> res;
+      try {
+        res = await _api.postJson(host.baseUrl, host.token, '/api/commands', {
+          'mode': mode,
+          'prompt': prompt,
+          'model': _selectedModelId,
+          'projectId': effectiveProjectId,
+          if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+          if (mode == 'continue') 'conversationId': targetConvId,
+          if (uploaded.isNotEmpty)
+            'attachments': uploaded.map((e) => e.toJson()).toList(),
+        });
+      } on BridgeApiException catch (e) {
+        if (e.statusCode == 401) {
+          throw BridgeApiException(
+            'Device session expired or revoked (401). Please re-pair with your PC.',
+            401,
+          );
+        }
+        rethrow;
+      }
 
       if (mode == 'new' && res['conversation'] is Map<String, dynamic>) {
         final created = AgentConversation.fromJson(res['conversation'] as Map<String, dynamic>);
@@ -702,6 +757,11 @@ class RemoteController extends ChangeNotifier {
 
   void setScreenWatch(bool enabled) {
     _screenWatchActive = enabled;
+    if (!enabled) {
+      _frameCount = 0;
+      _measuredFps = 0;
+      _fpsWindowStart = DateTime.now();
+    }
     _sendWs({
       'type': 'screen_subscribe',
       'enabled': enabled,
@@ -838,6 +898,7 @@ class RemoteController extends ChangeNotifier {
     _pingTimer?.cancel();
     _wsSub?.cancel();
     _ws?.sink.close();
+    _screenFrameNotifier.dispose();
     _api.dispose();
     super.dispose();
   }

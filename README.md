@@ -133,9 +133,9 @@ Double-click **Antigravity Remote** on your Desktop (or run `scripts\easy-connec
 1. Scan the **Android APK QR code** on the PC dashboard (or tap **[Download Android APK](https://github.com/kural-flutterdev/AntigravityRemote-/raw/main/releases/AntigravityRemote.apk)** from [`releases/AntigravityRemote.apk`](releases/AntigravityRemote.apk)).
 2. Open the downloaded `.apk` on Android and allow **Install unknown apps** if prompted.
 
-**Option B — Zero-Install Browser Web App (Android & iOS):**
+**Option B — Zero-Install Browser Web App (Optional):**
 1. Run `node scripts/setup.mjs --build-web` on your PC (requires Flutter `3.44+`).
-2. Scan the **Browser (Android / iOS)** QR code on the PC dashboard (or visit `http://<PC-IP>:8787/app/` on the same Wi-Fi). The host URL is pre-filled automatically — just enter the 6-digit Pairing PIN.
+2. Visit `http://<PC-IP>:8787/app/` on your phone browser on the same Wi-Fi. The host URL is pre-filled automatically — just enter the 6-digit Pairing PIN.
    *(If the web app isn't built yet, `/app/` displays a direct APK download fallback page.)*
 
 **Option C — Build Android APK from Source:**
