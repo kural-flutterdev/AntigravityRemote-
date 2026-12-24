@@ -18,7 +18,7 @@
 
 <sub>On your phone? Tap the button above (or [`releases/AntigravityRemote.apk`](releases/AntigravityRemote.apk)) to download the APK directly.</sub>
 
-[Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Easy Connect](#easy-connect-one-click-launcher) · [Security](#security-model) · [Development & Tests](#development--tests)
+[Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Easy Connect](#easy-connect-one-click-launcher) · [Security](#security-model) · [Development & Tests](#development--tests) · [Uninstall](#uninstall)
 
 </div>
 
@@ -236,6 +236,29 @@ python -m py_compile ../bridge/screen_stream.py
 | `ANTIGRAVITY_REMOTE_WEB_DIR` | `bridge/public/app` or `mobile_app/build/web` | Override directory served at `/app/` for the Browser Web App |
 | `ANTIGRAVITY_APP_DATA_DIR` | `~/.gemini/antigravity` | Override Antigravity brain/transcript root directory |
 | `ANTIGRAVITY_CONFIG_ROOT` | `~/.gemini/config` | Target directory used by `install-sidecar-plugin.mjs` |
+
+---
+
+## Uninstall
+
+To completely remove **Antigravity Remote** from your PC:
+
+**Windows (PowerShell — run as Administrator to also remove Firewall rules):**
+
+```powershell
+Get-NetTCPConnection -LocalPort 8787 -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }; Remove-Item -Recurse -Force "$env:USERPROFILE\.gemini\config\plugins\antigravity-remote", "$([Environment]::GetFolderPath('Desktop'))\Antigravity Remote.lnk" -ErrorAction SilentlyContinue; Remove-NetFirewallRule -DisplayName "Antigravity Remote*" -ErrorAction SilentlyContinue
+```
+
+**macOS / Linux:**
+
+```bash
+rm -rf ~/.gemini/config/plugins/antigravity-remote
+```
+
+Then:
+1. Delete the cloned `AntigravityRemote` folder (this also removes `bridge/.venv`, `bridge/data/`, and any web build files).
+2. Restart or reload the **Antigravity Desktop App** to remove the **Remote Bridge** pane.
+3. *(Optional)* If you paired an Android phone, uninstall **Antigravity Remote** from your phone (or run `adb uninstall com.antigravity.antigravity_remote`) and run `adb reverse --remove tcp:8787`.
 
 ---
 
