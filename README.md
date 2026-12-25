@@ -45,7 +45,7 @@ The host bridge is built with **zero third-party npm dependencies** (pure Node.j
   - Automatic prompt queuing when an agent turn is actively running.
 - **Live PC Screen Watch (`Screen` Tab)**:
   - Binary WebSocket JPEG frame stream (`bridge/screen_stream.py`) targeting either the **Antigravity window** (on Windows) or **Full Desktop**.
-  - Pinch-to-zoom viewport, frame-diff deduplication, and **Eco / Balanced / HD** quality presets (`2–8 FPS`, `720–1280px`).
+  - Pinch-to-zoom viewport, **Secondary Monitor (Landscape Full Screen)** immersive mode with auto-hiding OSD & quick prompt sheet, frame-diff deduplication, and **Eco / Balanced / HD / Sharp Monitor** quality presets (`2–8 FPS`, `720–1600px`).
 - **Multi-Session Orchestration (`Chats` Tab & Slide-Out Projects Drawer)**:
   - Slide-out **Projects & Chat History Drawer** grouping sessions per workspace with live running indicators, `Show More` / `Show Less`, and quick new-task launching.
   - Search and filter conversations (`All`, `Running`, `Pinned`, `Starred`), pin/star/rename/archive/delete sessions, and switch between current Gemini 4 Hydrogen / Neon / Carbon and Orchestrator models.

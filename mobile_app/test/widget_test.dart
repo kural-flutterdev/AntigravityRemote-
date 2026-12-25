@@ -19,6 +19,7 @@ import 'package:antigravity_remote/widgets/projects_drawer.dart';
 import 'package:antigravity_remote/widgets/timeline_card.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -1177,5 +1178,188 @@ void main() {
     expect(controller.sentCommands.first['projectId'], 'outside-of-project');
     expect(controller.sentCommands.first['title'], 'token');
     expect(controller.sentCommands.first['prompt'], 'Check token usage');
+  });
+
+  testWidgets('ScreenWatchScreen Secondary Monitor toggles landscape fullscreen, HUD controls, and restores orientation on exit', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final platformCalls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      platformCalls.add(call);
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final valid1x1Png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+    final controller = _TestLiveController(const []);
+    addTearDown(controller.dispose);
+    controller.mockFrameNotifier.value = ScreenFrame(
+      jpegBytes: valid1x1Png,
+      width: 1280,
+      height: 720,
+      target: 'antigravity',
+      windowTitle: 'Antigravity IDE',
+      fallback: false,
+      ts: 456,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScreenWatchScreen(
+            controller: controller,
+            isVisible: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const Key('secondary_monitor_chip')), findsOneWidget);
+    expect(find.byKey(const Key('secondary_monitor_button')), findsOneWidget);
+
+    // Enter Secondary Monitor mode from the viewport fullscreen button
+    await tester.tap(find.byKey(const Key('secondary_monitor_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.byType(SecondaryMonitorScreen), findsOneWidget);
+    expect(
+      platformCalls.any(
+        (c) =>
+            c.method == 'SystemChrome.setEnabledSystemUIMode' &&
+            c.arguments == 'SystemUiMode.immersiveSticky',
+      ),
+      isTrue,
+    );
+    expect(
+      platformCalls.any(
+        (c) =>
+            c.method == 'SystemChrome.setPreferredOrientations' &&
+            listEquals(
+              (c.arguments as List).cast<String>(),
+              const ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
+            ),
+      ),
+      isTrue,
+    );
+
+    // Toggle Fit -> Fill inside Secondary Monitor HUD
+    expect(find.text('Fit'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('monitor_fit_toggle_button')));
+    await tester.pump();
+    expect(find.text('Fill'), findsOneWidget);
+    final monitorImage = tester.widget<Image>(
+      find.descendant(
+        of: find.byType(SecondaryMonitorScreen),
+        matching: find.byType(Image),
+      ),
+    );
+    expect(monitorImage.fit, BoxFit.cover);
+
+    // Switch target to Desktop and verify Sharp Monitor preset works
+    await tester.tap(find.text('Desktop'));
+    await tester.pump();
+    expect(controller.screenTarget, 'desktop');
+
+    await tester.tap(find.text('4 fps • 960w'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sharp Monitor (6 FPS • 1600w)'));
+    await tester.pumpAndSettle();
+    expect(controller.screenFps, 6);
+    expect(controller.screenWidth, 1600);
+
+    // Pause from inside Secondary Monitor and confirm sync on exit
+    await tester.tap(find.text('Pause'));
+    await tester.pump();
+    expect(find.text('Resume'), findsOneWidget);
+
+    // Auto-hide HUD after 4 seconds, then tap viewport to reveal it again
+    await tester.pump(const Duration(seconds: 5));
+    var hudOpacity = tester.widget<AnimatedOpacity>(
+      find.descendant(
+        of: find.byType(SecondaryMonitorScreen),
+        matching: find.byType(AnimatedOpacity),
+      ),
+    );
+    expect(hudOpacity.opacity, 0.0);
+
+    await tester.tapAt(const Offset(200, 200));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 220));
+    hudOpacity = tester.widget<AnimatedOpacity>(
+      find.descendant(
+        of: find.byType(SecondaryMonitorScreen),
+        matching: find.byType(AnimatedOpacity),
+      ),
+    );
+    expect(hudOpacity.opacity, 1.0);
+
+    // Exit Secondary Monitor and verify orientation + system UI restoration
+    platformCalls.clear();
+    await tester.tap(find.byKey(const Key('exit_secondary_monitor_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.byType(SecondaryMonitorScreen), findsNothing);
+    expect(
+      platformCalls.any(
+        (c) =>
+            c.method == 'SystemChrome.setPreferredOrientations' &&
+            (c.arguments as List).isEmpty,
+      ),
+      isTrue,
+    );
+    expect(
+      platformCalls.any(
+        (c) =>
+            c.method == 'SystemChrome.setEnabledSystemUIMode' &&
+            c.arguments == 'SystemUiMode.edgeToEdge',
+      ),
+      isTrue,
+    );
+    // Pause state stayed synced back in ScreenWatchScreen
+    expect(find.byTooltip('Resume live stream'), findsOneWidget);
+  });
+
+  testWidgets('ScreenWatchScreen Secondary Monitor chip opens monitor and supports Quick Prompt sheet', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = _TestLiveController(const []);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScreenWatchScreen(
+            controller: controller,
+            isVisible: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.ensureVisible(find.byKey(const Key('secondary_monitor_chip')));
+    await tester.tap(find.byKey(const Key('secondary_monitor_chip')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.byType(SecondaryMonitorScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('monitor_quick_prompt_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(CommandComposer),
+      ),
+      findsOneWidget,
+    );
   });
 }
