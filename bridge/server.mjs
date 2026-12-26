@@ -352,6 +352,38 @@ export async function createBridgeRuntime(options = {}) {
     }
   }
 
+  function revokeDeviceById(deviceId) {
+    const targetId = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (!targetId) return false;
+    const device = config.listDevices().find((d) => d.id === targetId);
+    const revoked = config.revokeDevice(targetId);
+    if (!revoked) return false;
+
+    for (const client of [...wsClients]) {
+      if (client.meta?.device?.id === targetId) {
+        screenManager.removeSubscriber(client);
+        wsClients.delete(client);
+        try {
+          client.sendJson({
+            type: 'device_revoked',
+            deviceId: targetId,
+            reason: 'Device access was revoked on your PC.',
+          });
+        } catch {}
+        try {
+          client.close(4001, 'Device revoked');
+        } catch {}
+      }
+    }
+
+    config.appendAudit({
+      action: 'device_revoked',
+      deviceName: device?.name || targetId,
+      summary: device ? `${device.platform} access revoked` : `Revoked ${targetId}`,
+    });
+    return true;
+  }
+
   async function buildConversationsList(includeArchived = false) {
     if (antigravity.isConnected) {
       if (typeof antigravity.refreshDesktopWorkspacesFromStateDb === 'function') {
@@ -725,17 +757,7 @@ export async function createBridgeRuntime(options = {}) {
         }
         if (method === 'POST' && pathname === '/_admin/revoke') {
           const body = await readJsonBody(req);
-          const revoked = config.revokeDevice(body.deviceId);
-          if (revoked) {
-            for (const client of wsClients) {
-              if (client.meta?.device?.id === body.deviceId) {
-                try {
-                  client.close(4001, 'Device revoked');
-                } catch {}
-                wsClients.delete(client);
-              }
-            }
-          }
+          const revoked = revokeDeviceById(body?.deviceId);
           return sendJson(res, 200, { revoked });
         }
         if (method === 'POST' && pathname === '/_admin/adb-reverse') {
@@ -1099,8 +1121,8 @@ export async function createBridgeRuntime(options = {}) {
 
   // Optional official Antigravity Sidecar Aux Pane server
   let sidecarApp = null;
-  if (!options.disableSidecar && process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
-    const sdk = await tryLoadSidecarSdk();
+  if (!options.disableSidecar && (options.sidecarSdk || process.env.ANTIGRAVITY_SIDECAR_WEB_PORT)) {
+    const sdk = options.sidecarSdk || await tryLoadSidecarSdk();
     if (sdk?.SidecarApp) {
       sidecarApp = new sdk.SidecarApp();
       sidecarApp.page('/', () => DASHBOARD_HTML);
@@ -1115,7 +1137,7 @@ export async function createBridgeRuntime(options = {}) {
         return { settings: updated };
       }, 'POST');
       sidecarApp.api('/_admin/revoke', (body) => ({
-        revoked: config.revokeDevice(body?.deviceId),
+        revoked: revokeDeviceById(body?.deviceId),
       }), 'POST');
       sidecarApp.api('/_admin/adb-reverse', () => enableAdbReverse(config.port), 'POST');
     }

@@ -19,6 +19,7 @@ class AntigravityRemoteApp extends StatefulWidget {
 }
 
 class _AntigravityRemoteAppState extends State<AntigravityRemoteApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final RemoteController _controller;
   late final bool _ownsController;
   late ThemeMode _themeMode;
@@ -38,11 +39,15 @@ class _AntigravityRemoteAppState extends State<AntigravityRemoteApp> {
   void _onControllerChanged() {
     final nextTheme = _controller.themeMode;
     final nextHasSession = _controller.hasActiveSession;
+    final sessionEnded = _hasActiveSession && !nextHasSession;
     if (nextTheme != _themeMode || nextHasSession != _hasActiveSession) {
       setState(() {
         _themeMode = nextTheme;
         _hasActiveSession = nextHasSession;
       });
+      if (sessionEnded) {
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+      }
     }
   }
 
@@ -58,6 +63,7 @@ class _AntigravityRemoteAppState extends State<AntigravityRemoteApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'Antigravity Remote',
       debugShowCheckedModeBanner: false,
       themeMode: _themeMode,

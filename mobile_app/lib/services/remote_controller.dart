@@ -69,6 +69,7 @@ class RemoteController extends ChangeNotifier {
   // Command composer state
   bool _sendingCommand = false;
   String? _bannerNotice;
+  String? _revocationNotice;
 
   // WebSocket internals
   WebSocketChannel? _ws;
@@ -126,6 +127,7 @@ class RemoteController extends ChangeNotifier {
 
   bool get sendingCommand => _sendingCommand;
   String? get bannerNotice => _bannerNotice;
+  String? get revocationNotice => _revocationNotice;
   BridgeApiClient get api => _api;
 
   AgentConversation? get selectedConversation {
@@ -181,6 +183,12 @@ class RemoteController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void clearRevocationNotice() {
+    if (_revocationNotice == null) return;
+    _revocationNotice = null;
+    notifyListeners();
+  }
+
   void refreshLanDiscovery() {
     _discovery.sendProbe();
   }
@@ -200,6 +208,7 @@ class RemoteController extends ChangeNotifier {
 
   Future<void> pairWithQrPayload(QrPairingPayload qr, String deviceName) async {
     _lastError = null;
+    _revocationNotice = null;
     _phase = ConnectionPhase.connecting;
     notifyListeners();
     try {
@@ -226,6 +235,7 @@ class RemoteController extends ChangeNotifier {
   }) async {
     final normalized = BridgeApiClient.normalizeBaseUrl(baseUrl);
     _lastError = null;
+    _revocationNotice = null;
     _phase = ConnectionPhase.connecting;
     notifyListeners();
 
@@ -274,13 +284,30 @@ class RemoteController extends ChangeNotifier {
   Future<void> connectToSavedHost(HostProfile host) async {
     _activeHost = host;
     _lastError = null;
+    _revocationNotice = null;
     _phase = ConnectionPhase.connecting;
     notifyListeners();
     await _persistHosts();
     try {
       await _bootstrapAndConnectWs();
+    } on BridgeApiException catch (e) {
+      if (e.statusCode == 401) {
+        _handleRevokedSession(
+          hostId: host.id,
+          reason: 'Device access was revoked on your PC. Please pair again.',
+        );
+        return;
+      }
+      await _handleConnectFailure(host, e);
     } catch (e) {
-      // Fallback: if saved IP is unreachable (e.g. switched to USB ADB or IP changed), probe loopback & discovered hosts
+      await _handleConnectFailure(host, e);
+    }
+  }
+
+  Future<void> _handleConnectFailure(HostProfile host, Object error) async {
+    if (_disposed || _activeHost?.id != host.id) return;
+    // Fallback: if saved IP is unreachable (e.g. switched to USB ADB or IP changed), probe loopback & discovered hosts
+    try {
       final fallbackUrl = await _findReachableFallbackUrl(host);
       if (fallbackUrl != null && fallbackUrl != host.baseUrl) {
         final updated = HostProfile(
@@ -297,13 +324,30 @@ class RemoteController extends ChangeNotifier {
         try {
           await _bootstrapAndConnectWs();
           return;
+        } on BridgeApiException catch (e) {
+          if (e.statusCode == 401) {
+            _handleRevokedSession(
+              hostId: host.id,
+              reason: 'Device access was revoked on your PC. Please pair again.',
+            );
+            return;
+          }
         } catch (_) {}
       }
-      _phase = ConnectionPhase.reconnecting;
-      _lastError = e.toString();
-      notifyListeners();
-      _scheduleReconnect();
+    } on BridgeApiException catch (e) {
+      if (e.statusCode == 401) {
+        _handleRevokedSession(
+          hostId: host.id,
+          reason: 'Device access was revoked on your PC. Please pair again.',
+        );
+        return;
+      }
     }
+    if (_disposed || _activeHost?.id != host.id) return;
+    _phase = ConnectionPhase.reconnecting;
+    _lastError = error.toString();
+    notifyListeners();
+    _scheduleReconnect();
   }
 
   Future<String?> _findReachableFallbackUrl(HostProfile host) async {
@@ -323,6 +367,8 @@ class RemoteController extends ChangeNotifier {
           timeout: const Duration(seconds: 2),
         );
         return url;
+      } on BridgeApiException catch (e) {
+        if (e.statusCode == 401) rethrow;
       } catch (_) {}
     }
     return null;
@@ -337,15 +383,18 @@ class RemoteController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> disconnect() async {
+  ({StreamSubscription? sub, WebSocketChannel? ws}) _resetSessionStateSync() {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _pingTimer?.cancel();
     _pingTimer = null;
-    await _wsSub?.cancel();
+    _reconnectAttempts = 0;
+
+    final sub = _wsSub;
     _wsSub = null;
-    await _ws?.sink.close();
+    final ws = _ws;
     _ws = null;
+
     _activeHost = null;
     _discovery.setPaused(false);
     _screenWatchActive = false;
@@ -353,11 +402,70 @@ class RemoteController extends ChangeNotifier {
     _frameCount = 0;
     _measuredFps = 0;
     _phase = ConnectionPhase.disconnected;
+    _sidecarConnected = false;
     _conversations = [];
+    _projects = [];
     _timeline = [];
+    _artifacts = [];
+    _queuedMessages = [];
+    _latestUsage = null;
+    _telemetry = null;
     _selectedConversationId = null;
-    await _persistHosts();
+    _selectedRunState = 'RUN_STATE_IDLE';
+    _bannerNotice = null;
     notifyListeners();
+    return (sub: sub, ws: ws);
+  }
+
+  void _handleRevokedSession({String? hostId, String? reason}) {
+    if (_disposed) return;
+    final targetId = (hostId != null && hostId.isNotEmpty) ? hostId : _activeHost?.id;
+    final msg = (reason != null && reason.trim().isNotEmpty)
+        ? reason.trim()
+        : 'Device access was revoked on your PC. Please pair again.';
+    final removedSaved =
+        targetId != null && _savedHosts.any((h) => h.id == targetId);
+    if (removedSaved) {
+      _savedHosts.removeWhere((h) => h.id == targetId);
+    }
+    final isActiveTarget =
+        _activeHost != null && (targetId == null || _activeHost!.id == targetId);
+
+    _revocationNotice = msg;
+    _lastError = msg;
+
+    if (isActiveTarget) {
+      final handles = _resetSessionStateSync();
+      if (handles.sub != null) unawaited(handles.sub!.cancel());
+      if (handles.ws != null) unawaited(handles.ws!.sink.close());
+    } else {
+      notifyListeners();
+    }
+    if (removedSaved || isActiveTarget) {
+      unawaited(_persistHosts());
+    }
+  }
+
+  Future<T> _guardAuth<T>(HostProfile host, Future<T> Function() action) async {
+    try {
+      return await action();
+    } on BridgeApiException catch (e) {
+      if (e.statusCode == 401) {
+        _handleRevokedSession(
+          hostId: host.id,
+          reason: 'Device access was revoked on your PC. Please pair again.',
+        );
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> disconnect() async {
+    _revocationNotice = null;
+    final handles = _resetSessionStateSync();
+    await handles.sub?.cancel();
+    await handles.ws?.sink.close();
+    await _persistHosts();
   }
 
   Future<void> _bootstrapAndConnectWs() async {
@@ -465,18 +573,33 @@ class RemoteController extends ChangeNotifier {
         },
         onError: (err) {
           _lastError = err.toString();
-          _onWsDisconnected();
+          _onWsDisconnected(error: err);
         },
         onDone: _onWsDisconnected,
       );
     } catch (e) {
       _lastError = e.toString();
-      _onWsDisconnected();
+      _onWsDisconnected(error: e);
     }
   }
 
-  void _onWsDisconnected() {
+  void _onWsDisconnected({Object? error}) {
     if (_disposed || _activeHost == null) return;
+    final closeCode = _ws?.closeCode;
+    final closeReason = _ws?.closeReason;
+    final errText = error?.toString() ?? '';
+    final revokedByClose = closeCode == 4001 ||
+        (closeReason != null && closeReason.toLowerCase().contains('revoked'));
+    final revokedByHandshake =
+        errText.contains('401') && errText.toLowerCase().contains('unauthorized');
+    if (revokedByClose || revokedByHandshake) {
+      _handleRevokedSession(
+        reason: (closeReason != null && closeReason.trim().isNotEmpty)
+            ? closeReason
+            : null,
+      );
+      return;
+    }
     _pingTimer?.cancel();
     _phase = ConnectionPhase.reconnecting;
     notifyListeners();
@@ -537,6 +660,11 @@ class RemoteController extends ChangeNotifier {
           }
           notifyListeners();
         }
+      } else if (type == 'device_revoked') {
+        _handleRevokedSession(
+          hostId: msg['deviceId']?.toString(),
+          reason: msg['reason']?.toString(),
+        );
       } else if (type == 'agent_finished') {
         final title = msg['title']?.toString() ?? 'Antigravity task';
         _bannerNotice = 'Finished: $title';
@@ -556,11 +684,16 @@ class RemoteController extends ChangeNotifier {
     final host = _activeHost;
     if (host == null) return;
     try {
-      final res = await _api.getJson(host.baseUrl, host.token, '/api/conversations');
+      final res = await _guardAuth(
+        host,
+        () => _api.getJson(host.baseUrl, host.token, '/api/conversations'),
+      );
+      if (_disposed || _activeHost?.id != host.id) return;
       final list = (res['conversations'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
       _conversations = list.map(AgentConversation.fromJson).toList();
       notifyListeners();
     } catch (e) {
+      if (_disposed) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -577,12 +710,15 @@ class RemoteController extends ChangeNotifier {
     final host = _activeHost;
     if (host == null) return;
     try {
-      final res = await _api.getJson(
-        host.baseUrl,
-        host.token,
-        '/api/conversations/$conversationId',
+      final res = await _guardAuth(
+        host,
+        () => _api.getJson(
+          host.baseUrl,
+          host.token,
+          '/api/conversations/$conversationId',
+        ),
       );
-      if (_selectedConversationId != conversationId) return;
+      if (_disposed || _activeHost?.id != host.id || _selectedConversationId != conversationId) return;
       final conv = res['conversation'] as Map<String, dynamic>?;
       final state = conv?['state'] as Map<String, dynamic>?;
       _selectedRunState = state?['runState']?.toString() ?? 'RUN_STATE_IDLE';
@@ -604,6 +740,7 @@ class RemoteController extends ChangeNotifier {
       }
       notifyListeners();
     } catch (e) {
+      if (_disposed) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -630,12 +767,15 @@ class RemoteController extends ChangeNotifier {
     for (final att in attachments) {
       final Map<String, dynamic> res;
       try {
-        res = await _api.uploadFile(
-          host.baseUrl,
-          host.token,
-          filename: att.name,
-          bytes: att.bytes,
-          mimeType: att.mimeType,
+        res = await _guardAuth(
+          host,
+          () => _api.uploadFile(
+            host.baseUrl,
+            host.token,
+            filename: att.name,
+            bytes: att.bytes,
+            mimeType: att.mimeType,
+          ),
         );
       } on BridgeApiException catch (e) {
         if (e.statusCode == 404) {
@@ -686,16 +826,19 @@ class RemoteController extends ChangeNotifier {
 
       final Map<String, dynamic> res;
       try {
-        res = await _api.postJson(host.baseUrl, host.token, '/api/commands', {
-          'mode': mode,
-          'prompt': prompt,
-          'model': _selectedModelId,
-          'projectId': effectiveProjectId,
-          if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
-          if (mode == 'continue') 'conversationId': targetConvId,
-          if (uploaded.isNotEmpty)
-            'attachments': uploaded.map((e) => e.toJson()).toList(),
-        });
+        res = await _guardAuth(
+          host,
+          () => _api.postJson(host.baseUrl, host.token, '/api/commands', {
+            'mode': mode,
+            'prompt': prompt,
+            'model': _selectedModelId,
+            'projectId': effectiveProjectId,
+            if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+            if (mode == 'continue') 'conversationId': targetConvId,
+            if (uploaded.isNotEmpty)
+              'attachments': uploaded.map((e) => e.toJson()).toList(),
+          }),
+        );
       } on BridgeApiException catch (e) {
         if (e.statusCode == 401) {
           throw BridgeApiException(
@@ -734,21 +877,27 @@ class RemoteController extends ChangeNotifier {
   }) async {
     final host = _activeHost;
     if (host == null) return;
-    await _api.patchJson(host.baseUrl, host.token, '/api/conversations/$conversationId', {
-      'annotations': {
-        'title': ?title,
-        'pinned': ?pinned,
-        'starred': ?starred,
-        'archived': ?archived,
-      },
-    });
+    await _guardAuth(
+      host,
+      () => _api.patchJson(host.baseUrl, host.token, '/api/conversations/$conversationId', {
+        'annotations': {
+          'title': ?title,
+          'pinned': ?pinned,
+          'starred': ?starred,
+          'archived': ?archived,
+        },
+      }),
+    );
     await refreshConversations();
   }
 
   Future<void> deleteConversation(String conversationId) async {
     final host = _activeHost;
     if (host == null) return;
-    await _api.deleteJson(host.baseUrl, host.token, '/api/conversations/$conversationId');
+    await _guardAuth(
+      host,
+      () => _api.deleteJson(host.baseUrl, host.token, '/api/conversations/$conversationId'),
+    );
     _conversations.removeWhere((c) => c.id == conversationId);
     if (_selectedConversationId == conversationId) {
       _selectedConversationId = _conversations.isNotEmpty ? _conversations.first.id : null;
@@ -803,12 +952,17 @@ class RemoteController extends ChangeNotifier {
     final host = _activeHost;
     if (host == null) return;
     try {
-      final res = await _api.getJson(host.baseUrl, host.token, '/api/telemetry');
+      final res = await _guardAuth(
+        host,
+        () => _api.getJson(host.baseUrl, host.token, '/api/telemetry'),
+      );
+      if (_disposed || _activeHost?.id != host.id) return;
       if (res['telemetry'] is Map<String, dynamic>) {
         _telemetry = SystemTelemetry.fromJson(res['telemetry'] as Map<String, dynamic>);
         notifyListeners();
       }
     } catch (e) {
+      if (_disposed) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -818,7 +972,11 @@ class RemoteController extends ChangeNotifier {
     final host = _activeHost;
     if (host == null) return;
     try {
-      final res = await _api.getJson(host.baseUrl, host.token, '/api/projects');
+      final res = await _guardAuth(
+        host,
+        () => _api.getJson(host.baseUrl, host.token, '/api/projects'),
+      );
+      if (_disposed || _activeHost?.id != host.id) return;
       final list = (res['projects'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
       _projects = list.map(ProjectWorkspace.fromJson).toList();
       notifyListeners();
@@ -828,38 +986,54 @@ class RemoteController extends ChangeNotifier {
   Future<void> addWorkspacePath(String path) async {
     final host = _activeHost;
     if (host == null) return;
-    final res = await _api.postJson(host.baseUrl, host.token, '/api/projects', {'path': path});
+    final res = await _guardAuth(
+      host,
+      () => _api.postJson(host.baseUrl, host.token, '/api/projects', {'path': path}),
+    );
+    if (_disposed || _activeHost?.id != host.id) return;
     final list = (res['projects'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
     _projects = list.map(ProjectWorkspace.fromJson).toList();
     notifyListeners();
   }
 
   Future<GitWorkspaceStatus> fetchGitStatus(String projectId) async {
-    final host = _activeHost!;
-    final res = await _api.getJson(
-      host.baseUrl,
-      host.token,
-      '/api/workspace/git?projectId=${Uri.encodeQueryComponent(projectId)}',
+    final host = _activeHost;
+    if (host == null) throw BridgeApiException('Not connected to a PC bridge.');
+    final res = await _guardAuth(
+      host,
+      () => _api.getJson(
+        host.baseUrl,
+        host.token,
+        '/api/workspace/git?projectId=${Uri.encodeQueryComponent(projectId)}',
+      ),
     );
     return GitWorkspaceStatus.fromJson(res);
   }
 
   Future<String> fetchGitDiff(String projectId, {String file = ''}) async {
-    final host = _activeHost!;
-    final res = await _api.getJson(
-      host.baseUrl,
-      host.token,
-      '/api/workspace/diff?projectId=${Uri.encodeQueryComponent(projectId)}&file=${Uri.encodeQueryComponent(file)}',
+    final host = _activeHost;
+    if (host == null) throw BridgeApiException('Not connected to a PC bridge.');
+    final res = await _guardAuth(
+      host,
+      () => _api.getJson(
+        host.baseUrl,
+        host.token,
+        '/api/workspace/diff?projectId=${Uri.encodeQueryComponent(projectId)}&file=${Uri.encodeQueryComponent(file)}',
+      ),
     );
     return res['diff']?.toString() ?? '';
   }
 
   Future<List<WorkspaceEntry>> fetchDirectory(String projectId, {String path = ''}) async {
-    final host = _activeHost!;
-    final res = await _api.getJson(
-      host.baseUrl,
-      host.token,
-      '/api/workspace/files?projectId=${Uri.encodeQueryComponent(projectId)}&path=${Uri.encodeQueryComponent(path)}',
+    final host = _activeHost;
+    if (host == null) throw BridgeApiException('Not connected to a PC bridge.');
+    final res = await _guardAuth(
+      host,
+      () => _api.getJson(
+        host.baseUrl,
+        host.token,
+        '/api/workspace/files?projectId=${Uri.encodeQueryComponent(projectId)}&path=${Uri.encodeQueryComponent(path)}',
+      ),
     );
     return ((res['entries'] as List?) ?? [])
         .whereType<Map<String, dynamic>>()
@@ -868,31 +1042,43 @@ class RemoteController extends ChangeNotifier {
   }
 
   Future<String> fetchFileContent(String projectId, String relPath) async {
-    final host = _activeHost!;
-    final res = await _api.getJson(
-      host.baseUrl,
-      host.token,
-      '/api/workspace/file?projectId=${Uri.encodeQueryComponent(projectId)}&path=${Uri.encodeQueryComponent(relPath)}',
+    final host = _activeHost;
+    if (host == null) throw BridgeApiException('Not connected to a PC bridge.');
+    final res = await _guardAuth(
+      host,
+      () => _api.getJson(
+        host.baseUrl,
+        host.token,
+        '/api/workspace/file?projectId=${Uri.encodeQueryComponent(projectId)}&path=${Uri.encodeQueryComponent(relPath)}',
+      ),
     );
     return res['content']?.toString() ?? '';
   }
 
   Future<String> fetchArtifactText(String conversationId, String relPath) async {
-    final host = _activeHost!;
-    final res = await _api.getJson(
-      host.baseUrl,
-      host.token,
-      '/api/conversations/$conversationId/artifact?path=${Uri.encodeQueryComponent(relPath)}',
+    final host = _activeHost;
+    if (host == null) throw BridgeApiException('Not connected to a PC bridge.');
+    final res = await _guardAuth(
+      host,
+      () => _api.getJson(
+        host.baseUrl,
+        host.token,
+        '/api/conversations/$conversationId/artifact?path=${Uri.encodeQueryComponent(relPath)}',
+      ),
     );
     return res['content']?.toString() ?? '';
   }
 
   Future<Uint8List> fetchArtifactBytes(String conversationId, String relPath) async {
-    final host = _activeHost!;
-    return _api.getBytes(
-      host.baseUrl,
-      host.token,
-      '/api/conversations/$conversationId/artifact?path=${Uri.encodeQueryComponent(relPath)}',
+    final host = _activeHost;
+    if (host == null) throw BridgeApiException('Not connected to a PC bridge.');
+    return _guardAuth(
+      host,
+      () => _api.getBytes(
+        host.baseUrl,
+        host.token,
+        '/api/conversations/$conversationId/artifact?path=${Uri.encodeQueryComponent(relPath)}',
+      ),
     );
   }
 

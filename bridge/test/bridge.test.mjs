@@ -828,3 +828,111 @@ test('Bridge upload endpoint saves image & file, serves them back, blocks traver
     fs.rmSync(tmpApp, { recursive: true, force: true });
   }
 });
+
+test('Revoking a device via HTTP or Sidecar immediately notifies and closes its WebSocket and invalidates its token', async () => {
+  const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-revoke-test-'));
+  const sidecarRoutes = new Map();
+  class FakeSidecarApp {
+    page(route, handler) { sidecarRoutes.set(`PAGE:${route}`, handler); }
+    api(route, handler, method = 'GET') { sidecarRoutes.set(`${method}:${route}`, handler); }
+    async run() {}
+    async close() {}
+  }
+
+  const fakeAntigravity = {
+    isConnected: false,
+    isSidecarEnvironment: true,
+    statusSummary: { connected: false, sidecarMode: true, hasAgentApiExe: false },
+    listProjects() { return []; },
+    getQueueFor() { return []; },
+    async processQueueIfIdle() { return null; },
+  };
+
+  const config = new ConfigStore(path.join(tmpApp, 'bridge-data'));
+  const runtime = await createBridgeRuntime({
+    port: 0,
+    host: '127.0.0.1',
+    disableDiscovery: true,
+    disableSetupChecks: true,
+    sidecarSdk: { SidecarApp: FakeSidecarApp },
+    webAppDir: null,
+    appDataDir: tmpApp,
+    antigravity: fakeAntigravity,
+    config,
+  });
+
+  const { port, sidecarActive } = await runtime.start();
+  assert.equal(sidecarActive, true);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Pair two phones
+    const phoneA = await fetch(`${baseUrl}/api/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: config.pairingPin, deviceName: 'Phone A', platform: 'android' }),
+    }).then((r) => r.json());
+    const phoneB = await fetch(`${baseUrl}/api/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: config.pairingPin, deviceName: 'Phone B', platform: 'android' }),
+    }).then((r) => r.json());
+
+    const openWs = async (token) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(token)}`);
+      const messages = [];
+      const closed = new Promise((resolve) => {
+        ws.addEventListener('close', (ev) => resolve({ code: ev.code, reason: ev.reason }));
+      });
+      ws.addEventListener('message', (ev) => {
+        if (typeof ev.data === 'string') messages.push(JSON.parse(ev.data));
+      });
+      await new Promise((resolve, reject) => {
+        ws.addEventListener('open', resolve);
+        ws.addEventListener('error', reject);
+      });
+      return { ws, messages, closed };
+    };
+
+    const connA = await openWs(phoneA.token);
+    const connB = await openWs(phoneB.token);
+
+    // 1. Revoke Phone A via HTTP /_admin/revoke
+    const httpRevoke = await fetch(`${baseUrl}/_admin/revoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: phoneA.device.id }),
+    }).then((r) => r.json());
+    assert.equal(httpRevoke.revoked, true);
+
+    const closeA = await connA.closed;
+    assert.equal(closeA.code, 4001);
+    assert.ok(connA.messages.some((m) => m.type === 'device_revoked' && m.deviceId === phoneA.device.id));
+
+    const postRevokeA = await fetch(`${baseUrl}/api/bootstrap`, {
+      headers: { Authorization: `Bearer ${phoneA.token}` },
+    });
+    assert.equal(postRevokeA.status, 401);
+
+    // Phone B is still open
+    assert.equal(connB.ws.readyState, WebSocket.OPEN);
+
+    // 2. Revoke Phone B via Sidecar /_admin/revoke handler
+    const sidecarRevokeHandler = sidecarRoutes.get('POST:/_admin/revoke');
+    assert.ok(typeof sidecarRevokeHandler === 'function');
+    const sidecarRevoke = await sidecarRevokeHandler({ deviceId: phoneB.device.id });
+    assert.equal(sidecarRevoke.revoked, true);
+
+    const closeB = await connB.closed;
+    assert.equal(closeB.code, 4001);
+    assert.ok(connB.messages.some((m) => m.type === 'device_revoked' && m.deviceId === phoneB.device.id));
+
+    const postRevokeB = await fetch(`${baseUrl}/api/bootstrap`, {
+      headers: { Authorization: `Bearer ${phoneB.token}` },
+    });
+    assert.equal(postRevokeB.status, 401);
+  } finally {
+    await runtime.stop();
+    fs.rmSync(tmpApp, { recursive: true, force: true });
+  }
+});

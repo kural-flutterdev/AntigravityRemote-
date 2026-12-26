@@ -247,6 +247,37 @@ class _PairingScreenState extends State<PairingScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
+          if (c.revocationNotice != null) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+              decoration: BoxDecoration(
+                color: cs.errorContainer,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.link_off_rounded, color: cs.onErrorContainer),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      c.revocationNotice!,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: cs.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.close_rounded, color: cs.onErrorContainer, size: 19),
+                    tooltip: 'Dismiss',
+                    onPressed: c.clearRevocationNotice,
+                  ),
+                ],
+              ),
+            ),
+          ],
           // Google Material You hero card
           Container(
             padding: const EdgeInsets.all(22),

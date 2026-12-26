@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:antigravity_remote/main.dart';
 import 'package:antigravity_remote/models/remote_models.dart';
 import 'package:antigravity_remote/screens/home_shell.dart';
 import 'package:antigravity_remote/screens/live_session_screen.dart';
+import 'package:antigravity_remote/screens/pairing_screen.dart';
 import 'package:antigravity_remote/screens/qr_scanner_screen.dart';
 import 'package:antigravity_remote/screens/screen_watch_screen.dart';
 import 'package:antigravity_remote/screens/workspace_screen.dart';
@@ -1361,5 +1364,230 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('App disconnects immediately and returns to PairingScreen when PC revokes device over WebSocket', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prevOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prevOverrides);
+    await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      Completer<WebSocket> socketReady = Completer<WebSocket>();
+      var revoked = false;
+      server.listen((req) async {
+        if (req.uri.path == '/ws' && WebSocketTransformer.isUpgradeRequest(req)) {
+          if (revoked) {
+            req.response.statusCode = 401;
+            await req.response.close();
+            return;
+          }
+          final ws = await WebSocketTransformer.upgrade(req);
+          if (!socketReady.isCompleted) {
+            socketReady.complete(ws);
+          }
+          ws.add(jsonEncode({
+            'type': 'welcome',
+            'antigravity': {'connected': true},
+            'settings': {'allowScreenWatch': true, 'allowWorkspaceExec': false},
+          }));
+          return;
+        }
+        req.response.headers.contentType = ContentType.json;
+        if (req.uri.path == '/api/pair') {
+          req.response.write(jsonEncode({
+            'token': 'tok-live-1',
+            'device': {'id': 'dev-live-1', 'name': 'kaccie', 'platform': 'android'},
+            'host': {'deviceName': 'TestPC', 'port': server.port},
+          }));
+        } else if (req.uri.path == '/api/bootstrap') {
+          if (revoked) {
+            req.response.statusCode = 401;
+            req.response.write(jsonEncode({'error': 'Unauthorized'}));
+          } else {
+            req.response.write(jsonEncode({
+              'antigravity': {'connected': true},
+              'settings': {'allowScreenWatch': true, 'allowWorkspaceExec': false},
+              'models': [],
+              'projects': [],
+              'conversations': [],
+            }));
+          }
+        } else if (req.uri.path == '/api/telemetry') {
+          req.response.write(jsonEncode({'telemetry': {}}));
+        } else if (req.uri.path == '/api/projects') {
+          req.response.write(jsonEncode({'projects': []}));
+        } else {
+          req.response.statusCode = 404;
+          req.response.write('{}');
+        }
+        await req.response.close();
+      });
+
+      final controller = RemoteController(discovery: _NoopLanDiscovery());
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(AntigravityRemoteApp(controller: controller));
+      await tester.pump();
+      expect(find.byType(PairingScreen), findsOneWidget);
+
+      await controller.pairWithHost(
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        pin: '123456',
+        deviceName: 'kaccie',
+      );
+      final activeSocket = await socketReady.future.timeout(const Duration(seconds: 3));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byType(HomeShell), findsOneWidget);
+      expect(controller.hasActiveSession, isTrue);
+      expect(controller.savedHosts.length, 1);
+
+      // Push a child route on top of HomeShell to ensure revocation pops all pushed routes too
+      final homeContext = tester.element(find.byType(HomeShell));
+      Navigator.of(homeContext).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Nested Detail Route')),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Nested Detail Route'), findsOneWidget);
+
+      // Simulate PC revoking device: send device_revoked and close with 4001
+      revoked = true;
+      activeSocket.add(jsonEncode({
+        'type': 'device_revoked',
+        'deviceId': 'dev-live-1',
+        'reason': 'Device access was revoked on your PC.',
+      }));
+      await activeSocket.close(4001, 'Device revoked');
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+
+      expect(controller.hasActiveSession, isFalse);
+      expect(controller.phase, ConnectionPhase.disconnected);
+      expect(controller.savedHosts, isEmpty);
+      expect(find.byType(HomeShell), findsNothing);
+      expect(find.text('Nested Detail Route'), findsNothing);
+      expect(find.byType(PairingScreen), findsOneWidget);
+      expect(find.text('Device access was revoked on your PC.'), findsOneWidget);
+    });
+  });
+
+  testWidgets('App disconnects immediately on WebSocket close 4001 without JSON frame and on HTTP 401', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prevOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prevOverrides);
+    await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      Completer<WebSocket> socketReady = Completer<WebSocket>();
+      var return401 = false;
+      server.listen((req) async {
+        if (req.uri.path == '/ws' && WebSocketTransformer.isUpgradeRequest(req)) {
+          final ws = await WebSocketTransformer.upgrade(req);
+          if (!socketReady.isCompleted) {
+            socketReady.complete(ws);
+          }
+          return;
+        }
+        req.response.headers.contentType = ContentType.json;
+        if (req.uri.path == '/api/pair') {
+          req.response.write(jsonEncode({
+            'token': 'tok-2',
+            'device': {'id': 'dev-2', 'name': 'kaccie', 'platform': 'android'},
+            'host': {'deviceName': 'TestPC', 'port': server.port},
+          }));
+        } else if (req.uri.path == '/api/bootstrap') {
+          if (return401) {
+            req.response.statusCode = 401;
+            req.response.write(jsonEncode({'error': 'Unauthorized'}));
+          } else {
+            req.response.write(jsonEncode({
+              'antigravity': {'connected': true},
+              'settings': {'allowScreenWatch': true},
+              'models': [],
+              'projects': [],
+              'conversations': [],
+            }));
+          }
+        } else if (req.uri.path == '/api/telemetry') {
+          req.response.write(jsonEncode({'telemetry': {}}));
+        } else if (req.uri.path == '/api/projects') {
+          req.response.write(jsonEncode({'projects': []}));
+        } else if (req.uri.path == '/api/conversations') {
+          req.response.statusCode = 401;
+          req.response.write(jsonEncode({'error': 'Unauthorized'}));
+        } else {
+          req.response.statusCode = 404;
+          req.response.write('{}');
+        }
+        await req.response.close();
+      });
+
+      final controller = RemoteController(discovery: _NoopLanDiscovery());
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(AntigravityRemoteApp(controller: controller));
+      await tester.pump();
+
+      // Case A: close code 4001 alone
+      await controller.pairWithHost(
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        pin: '123456',
+      );
+      final activeSocket = await socketReady.future.timeout(const Duration(seconds: 3));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(HomeShell), findsOneWidget);
+
+      await activeSocket.close(4001, 'Device revoked');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await tester.pump();
+      expect(controller.hasActiveSession, isFalse);
+      expect(controller.phase, ConnectionPhase.disconnected);
+      expect(find.byType(PairingScreen), findsOneWidget);
+
+      // Case B: HTTP 401 on authenticated API call (e.g. refreshConversations)
+      socketReady = Completer<WebSocket>();
+      await controller.pairWithHost(
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        pin: '123456',
+      );
+      await socketReady.future.timeout(const Duration(seconds: 3));
+      await tester.pump();
+      expect(find.byType(HomeShell), findsOneWidget);
+
+      await controller.refreshConversations();
+      await tester.pump();
+      expect(controller.hasActiveSession, isFalse);
+      expect(controller.phase, ConnectionPhase.disconnected);
+      expect(controller.savedHosts, isEmpty);
+      expect(find.byType(PairingScreen), findsOneWidget);
+
+      // Case C: HTTP 401 on connectToSavedHost (revoked while offline)
+      return401 = true;
+      await controller.connectToSavedHost(
+        HostProfile(
+          id: 'dev-stale',
+          name: 'TestPC',
+          baseUrl: 'http://127.0.0.1:${server.port}',
+          token: 'stale-token',
+          lastConnectedAt: DateTime.now(),
+        ),
+      );
+      await tester.pump();
+      expect(controller.hasActiveSession, isFalse);
+      expect(controller.phase, ConnectionPhase.disconnected);
+      expect(find.byType(PairingScreen), findsOneWidget);
+      expect(find.textContaining('revoked'), findsOneWidget);
+    });
   });
 }
